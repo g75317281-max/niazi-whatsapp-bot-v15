@@ -5914,7 +5914,7 @@ async function testAi() {
       method: 'POST',
       body: JSON.stringify({ prompt: document.getElementById('aiPrompt').value, langHint: document.getElementById('aiLang').value }),
     });
-    out.textContent = '[' + (r.live ? 'LIVE: ' + r.model : 'OFFLINE FALLBACK') + ']\n\n' + r.text;
+    out.textContent = '[' + (r.live ? 'LIVE: ' + r.model : 'OFFLINE FALLBACK') + ']\\n\\n' + r.text;
   } catch (e) { out.textContent = 'Error: ' + e.message; }
 }
 
@@ -5945,7 +5945,7 @@ async function saveSettings() {
         ownerName: document.getElementById('setOwnerName').value.trim(),
         prefix: document.getElementById('setPrefix').value.trim(),
         mode: document.getElementById('setMode').value,
-        ownerNumbers: document.getElementById('setOwners').value.split(',').map((x) => x.replace(/[^\d]/g, '')).filter(Boolean),
+        ownerNumbers: document.getElementById('setOwners').value.split(',').map((x) => x.replace(/[^\\d]/g, '')).filter(Boolean),
         timezone: document.getElementById('setTz').value.trim(),
         media: { authorizedDownload: document.getElementById('setMediaAuth').value === 'true' },
       }),
