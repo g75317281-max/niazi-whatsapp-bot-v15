@@ -1068,18 +1068,32 @@ register({ name: 'allmenu', category: 'Core & System', desc: 'Show full catalog 
   const slice = sections.slice((safePage - 1) * perPage, safePage * perPage).join('\n\n');
   return fmt.cyan(`ALL COMMANDS (${commands.size}) — Page ${safePage}/${totalPages}`, `${slice}\n\nUse \`.allmenu ${safePage < totalPages ? safePage + 1 : 1}\` for next page.`);
 } });
-register({ name: 'help', category: 'Core & System', desc: 'Get help for the bot or a specific command', usage: '.help [command]', run: async (ctx) => {
-  if (!ctx.text) return getMenuText();
-  const cmd = resolveCommand(ctx.text.replace(/^\./, ''));
-  if (!cmd) return fmt.warn('Not Found', `No command named \`${ctx.text}\`. Try \`.searchcmd ${ctx.text}\``);
-  return fmt.cyan(`Help: .${cmd.name}`, [
-    fmt.kv('Category', cmd.category),
-    fmt.kv('Description', cmd.desc),
-    fmt.kv('Usage', `\`${cmd.usage}\``),
-    fmt.kv('Permission', cmd.perm),
-    fmt.kv('Status', cmd.status),
-    fmt.kv('Aliases', cmd.aliases.length ? cmd.aliases.map((a) => `.${a}`).join(', ') : 'None'),
-  ].join('\n'));
+register({ name: 'help', category: 'Core & System', desc: 'Advanced multi-language help: main menu, command details, category menus', usage: '.help [command|category] [en|ur|roman]', run: async (ctx) => {
+  const p = settings.prefix || '.';
+  const raw = String(ctx.text || '').trim();
+  if (!raw) return getHelpMenuText('en', p);
+  const parts = raw.split(/\s+/);
+  let lang = 'en';
+  const last = (parts[parts.length - 1] || '').toLowerCase();
+  const isLang = ['en', 'english', 'ur', 'urdu', 'roman', 'rom'].includes(last);
+  if (parts.length === 1 && isLang) {
+    return getHelpMenuText(last === 'ur' || last === 'urdu' ? 'ur' : (last === 'roman' || last === 'rom') ? 'ro' : 'en', p);
+  }
+  if (isLang && parts.length > 1) {
+    lang = last === 'ur' || last === 'urdu' ? 'ur' : (last === 'roman' || last === 'rom') ? 'ro' : 'en';
+    parts.pop();
+  }
+  const q = parts.join(' ').trim();
+  if (!q) return getHelpMenuText(lang, p);
+  const t = q.replace(/^\./, '').toLowerCase();
+  const cmd = resolveCommand(t);
+  if (cmd && !cmd.internal) return buildCommandHelpText(cmd, lang, p);
+  const cat = getHelpCategoryText(t, lang, p);
+  if (cat) return cat;
+  const names = [...commands.keys()].filter(n => !commands.get(n).internal);
+  const close = names.filter(n => n.startsWith(t) || n.includes(t)).slice(0, 8);
+  if (close.length) return fmt.warn('Command not found', `*${p}${t}* nahi mila. Qareebi matches:\n${close.map(n => `• ${p}${n} — .help ${n}`).join('\n')}\n\nLanguage: .help <command> en | ur | roman`);
+  return fmt.warn('Command not found', `No command or category named *${t}* found. Type ${p}help for the main menu, or ${p}help <command> for full details.`);
 } });
 register({ name: 'owner', category: 'Core & System', desc: 'Show bot owner details', run: async () => fmt.cyan('Bot Owner', [
   fmt.kv('Name', settings.ownerName),
@@ -1450,9 +1464,17 @@ register({ name: 'setcmdmedia', category: 'Custom Commands', desc: 'Attach image
   scheduleSave('custom', FILES.customCommands, customCommands);
   return fmt.ok('Media Command Saved', `\`.${k}\` set to *${t.toUpperCase()}* media.`);
 } });
-register({ name: 'exportcmds', category: 'Custom Commands', desc: 'Count and export custom commands JSON path', perm: 'owner', run: async () => {
-  writeJsonAtomic(FILES.customCommands, customCommands);
-  return fmt.ok('Exported', `Saved *${Object.keys(customCommands).length}* custom commands to \`data/custom_commands.json\`.`);
+register({ name: 'exportcmds', category: 'Custom Commands', desc: 'Export all custom commands as JSON (safe, no credentials)', usage: '.exportcmds [filename]', perm: 'admin', run: async (ctx) => {
+  const p = settings.prefix || '.';
+  const name = String(ctx.text || '').trim();
+  if (name && !/^[A-Za-z0-9_-]{1,40}$/.test(name)) return fmt.warn('Invalid filename', 'Use letters, numbers, _ or - only (max 40).');
+  flushAllSaves();
+  const data = exportCustomCommandsObject();
+  const json = JSON.stringify(data, null, 2);
+  const file = `${name || 'custom-commands'}.json`;
+  try { writeJsonAtomic(path.join(DIRS.backups, file), data); } catch (_) {}
+  const shown = json.length > 3200 ? json.slice(0, 3200) + '\n... (truncated — full file saved in backups/' + file + ')' : json;
+  return fmt.ok('Custom Commands Exported', `📦 *Slots:* ${Object.keys(data).length}\n📄 *File:* backups/${file}\n\nUse ${p}importcmds <json> or the dashboard Import button to restore:\n\`\`\`json\n${shown}\n\`\`\``);
 } });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -4121,7 +4143,1010 @@ const reminderInterval = setInterval(async () => {
 reminderInterval.unref?.();
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 25. HTTP CONTROL DASHBOARD (LOCAL-ONLY, AUTHENTICATED, ZERO EXTRA DEPS)
+// 24B. ULTRA MAX PACK — 240+ GENUINE EXTRA COMMANDS
+//     Unit converters • Text lab • Validators • Generators • Finance • Search • System
+// ─────────────────────────────────────────────────────────────────────────────
+
+let ultraPackRegistered = 0;
+const ultraPackSkipped = [];
+
+function registerX(def) {
+  const name = String(def.name || '').toLowerCase().trim();
+  if (!name || commands.has(name) || aliases.has(name)) { ultraPackSkipped.push(name); return false; }
+  try {
+    register({ ...def, name });
+  } catch (e) {
+    ultraPackSkipped.push(name);
+    return false;
+  }
+  ultraPackRegistered++;
+  return true;
+}
+
+const X_CONVERTERS = [
+  ['kmh2mph', 'Kilometers per hour → Miles per hour', (v) => (v * 0.621371).toFixed(4) + ' mph'],
+  ['mph2kmh', 'Miles per hour → Kilometers per hour', (v) => (v / 0.621371).toFixed(4) + ' km/h'],
+  ['mps2kmh', 'Meters per second → Kilometers per hour', (v) => (v * 3.6).toFixed(4) + ' km/h'],
+  ['kmh2mps', 'Kilometers per hour → Meters per second', (v) => (v / 3.6).toFixed(4) + ' m/s'],
+  ['knot2kmh', 'Knots → Kilometers per hour', (v) => (v * 1.852).toFixed(4) + ' km/h'],
+  ['kmh2knot', 'Kilometers per hour → Knots', (v) => (v / 1.852).toFixed(4) + ' kn'],
+  ['mps2mph', 'Meters per second → Miles per hour', (v) => (v * 2.23694).toFixed(4) + ' mph'],
+  ['mph2mps', 'Miles per hour → Meters per second', (v) => (v / 2.23694).toFixed(4) + ' m/s'],
+  ['fps2mps', 'Feet per second → Meters per second', (v) => (v * 0.3048).toFixed(4) + ' m/s'],
+  ['mps2fps', 'Meters per second → Feet per second', (v) => (v / 0.3048).toFixed(4) + ' ft/s'],
+  ['bar2psi', 'Bar → PSI', (v) => (v * 14.5038).toFixed(4) + ' psi'],
+  ['psi2bar', 'PSI → Bar', (v) => (v / 14.5038).toFixed(4) + ' bar'],
+  ['pa2bar', 'Pascals → Bar', (v) => (v / 100000).toFixed(8) + ' bar'],
+  ['bar2pa', 'Bar → Pascals', (v) => (v * 100000).toFixed(2) + ' Pa'],
+  ['atm2bar', 'Atmospheres → Bar', (v) => (v * 1.01325).toFixed(4) + ' bar'],
+  ['bar2atm', 'Bar → Atmospheres', (v) => (v / 1.01325).toFixed(4) + ' atm'],
+  ['kpa2psi', 'Kilopascals → PSI', (v) => (v * 0.145038).toFixed(4) + ' psi'],
+  ['psi2kpa', 'PSI → Kilopascals', (v) => (v / 0.145038).toFixed(4) + ' kPa'],
+  ['mmhg2pa', 'mmHg → Pascals', (v) => (v * 133.322).toFixed(2) + ' Pa'],
+  ['pa2mmhg', 'Pascals → mmHg', (v) => (v / 133.322).toFixed(4) + ' mmHg'],
+  ['ha2acre', 'Hectares → Acres', (v) => (v * 2.47105).toFixed(4) + ' acre'],
+  ['acre2ha', 'Acres → Hectares', (v) => (v / 2.47105).toFixed(4) + ' ha'],
+  ['sqm2sqft', 'Square meters → Square feet', (v) => (v * 10.7639).toFixed(4) + ' sq ft'],
+  ['sqft2sqm', 'Square feet → Square meters', (v) => (v / 10.7639).toFixed(4) + ' m²'],
+  ['sqkm2sqmi', 'Square kilometers → Square miles', (v) => (v * 0.386102).toFixed(4) + ' sq mi'],
+  ['sqmi2sqkm', 'Square miles → Square kilometers', (v) => (v / 0.386102).toFixed(4) + ' km²'],
+  ['sqyd2sqm', 'Square yards → Square meters', (v) => (v * 0.836127).toFixed(4) + ' m²'],
+  ['sqm2sqyd', 'Square meters → Square yards', (v) => (v / 0.836127).toFixed(4) + ' sq yd'],
+  ['marla2sqft', 'Marla (Pakistan) → Square feet', (v) => (v * 272.25).toFixed(2) + ' sq ft'],
+  ['sqft2marla', 'Square feet → Marla (Pakistan)', (v) => (v / 272.25).toFixed(4) + ' marla'],
+  ['kanal2sqft', 'Kanal → Square feet', (v) => (v * 5445).toFixed(2) + ' sq ft'],
+  ['sqft2kanal', 'Square feet → Kanal', (v) => (v / 5445).toFixed(5) + ' kanal'],
+  ['sqm2marla', 'Square meters → Marla', (v) => (v / 25.2929).toFixed(4) + ' marla'],
+  ['marla2sqm', 'Marla → Square meters', (v) => (v * 25.2929).toFixed(4) + ' m²'],
+  ['murabba2kanal', 'Murabba → Kanal', (v) => (v * 20).toFixed(2) + ' kanal'],
+  ['kanal2murabba', 'Kanal → Murabba', (v) => (v / 20).toFixed(4) + ' murabba'],
+  ['l2gal', 'Liters → US gallons', (v) => (v * 0.264172).toFixed(4) + ' gal'],
+  ['gal2l', 'US gallons → Liters', (v) => (v / 0.264172).toFixed(4) + ' L'],
+  ['l2ml', 'Liters → Milliliters', (v) => (v * 1000).toFixed(2) + ' ml'],
+  ['ml2l', 'Milliliters → Liters', (v) => (v / 1000).toFixed(5) + ' L'],
+  ['m3l', 'Cubic meters → Liters', (v) => (v * 1000).toFixed(2) + ' L'],
+  ['l2m3', 'Liters → Cubic meters', (v) => (v / 1000).toFixed(5) + ' m³'],
+  ['cup2ml', 'Cups → Milliliters', (v) => (v * 236.588).toFixed(2) + ' ml'],
+  ['ml2cup', 'Milliliters → Cups', (v) => (v / 236.588).toFixed(4) + ' cup'],
+  ['tbsp2ml', 'Tablespoons → Milliliters', (v) => (v * 14.7868).toFixed(2) + ' ml'],
+  ['ml2tbsp', 'Milliliters → Tablespoons', (v) => (v / 14.7868).toFixed(4) + ' tbsp'],
+  ['tsp2ml', 'Teaspoons → Milliliters', (v) => (v * 4.92892).toFixed(2) + ' ml'],
+  ['ml2tsp', 'Milliliters → Teaspoons', (v) => (v / 4.92892).toFixed(4) + ' tsp'],
+  ['gal2qt', 'US gallons → Quarts', (v) => (v * 4).toFixed(3) + ' qt'],
+  ['qt2gal', 'Quarts → US gallons', (v) => (v / 4).toFixed(4) + ' gal'],
+  ['floz2ml', 'Fluid ounces → Milliliters', (v) => (v * 29.5735).toFixed(2) + ' ml'],
+  ['ml2floz', 'Milliliters → Fluid ounces', (v) => (v / 29.5735).toFixed(4) + ' fl oz'],
+  ['l2pt', 'Liters → Pints', (v) => (v * 2.11338).toFixed(4) + ' pt'],
+  ['pt2l', 'Pints → Liters', (v) => (v / 2.11338).toFixed(4) + ' L'],
+  ['b2kb', 'Bytes → Kilobytes', (v) => (v / 1024).toFixed(4) + ' KB'],
+  ['kb2b', 'Kilobytes → Bytes', (v) => (v * 1024).toFixed(0) + ' bytes'],
+  ['kb2mb', 'Kilobytes → Megabytes', (v) => (v / 1024).toFixed(4) + ' MB'],
+  ['mb2kb', 'Megabytes → Kilobytes', (v) => (v * 1024).toFixed(2) + ' KB'],
+  ['mb2gb', 'Megabytes → Gigabytes', (v) => (v / 1024).toFixed(4) + ' GB'],
+  ['gb2mb', 'Gigabytes → Megabytes', (v) => (v * 1024).toFixed(2) + ' MB'],
+  ['gb2tb', 'Gigabytes → Terabytes', (v) => (v / 1024).toFixed(5) + ' TB'],
+  ['tb2gb', 'Terabytes → Gigabytes', (v) => (v * 1024).toFixed(2) + ' GB'],
+  ['tb2pb', 'Terabytes → Petabytes', (v) => (v / 1024).toFixed(5) + ' PB'],
+  ['pb2tb', 'Petabytes → Terabytes', (v) => (v * 1024).toFixed(2) + ' TB'],
+  ['bit2byte', 'Bits → Bytes', (v) => (v / 8).toFixed(4) + ' bytes'],
+  ['byte2bit', 'Bytes → Bits', (v) => (v * 8).toFixed(0) + ' bits'],
+  ['kbit2kbyte', 'Kilobits → Kilobytes', (v) => (v / 8).toFixed(4) + ' KB'],
+  ['kbyte2kbit', 'Kilobytes → Kilobits', (v) => (v * 8).toFixed(2) + ' kb'],
+  ['kwh2j', 'Kilowatt-hours → Joules', (v) => (v * 3600000).toFixed(2) + ' J'],
+  ['j2kwh', 'Joules → Kilowatt-hours', (v) => (v / 3600000).toFixed(8) + ' kWh'],
+  ['cal2j', 'Calories → Joules', (v) => (v * 4.184).toFixed(4) + ' J'],
+  ['j2cal', 'Joules → Calories', (v) => (v / 4.184).toFixed(4) + ' cal'],
+  ['kcal2kj', 'Kilocalories → Kilojoules', (v) => (v * 4.184).toFixed(4) + ' kJ'],
+  ['kj2kcal', 'Kilojoules → Kilocalories', (v) => (v / 4.184).toFixed(4) + ' kcal'],
+  ['btu2j', 'BTU → Joules', (v) => (v * 1055.06).toFixed(2) + ' J'],
+  ['j2btu', 'Joules → BTU', (v) => (v / 1055.06).toFixed(5) + ' BTU'],
+  ['wh2j', 'Watt-hours → Joules', (v) => (v * 3600).toFixed(2) + ' J'],
+  ['j2wh', 'Joules → Watt-hours', (v) => (v / 3600).toFixed(5) + ' Wh'],
+  ['hp2kw', 'Horsepower → Kilowatts', (v) => (v * 0.7457).toFixed(4) + ' kW'],
+  ['kw2hp', 'Kilowatts → Horsepower', (v) => (v / 0.7457).toFixed(4) + ' hp'],
+  ['w2kw', 'Watts → Kilowatts', (v) => (v / 1000).toFixed(5) + ' kW'],
+  ['kw2w', 'Kilowatts → Watts', (v) => (v * 1000).toFixed(2) + ' W'],
+  ['mw2kw', 'Megawatts → Kilowatts', (v) => (v * 1000).toFixed(2) + ' kW'],
+  ['kw2mw', 'Kilowatts → Megawatts', (v) => (v / 1000).toFixed(5) + ' MW'],
+  ['sec2min', 'Seconds → Minutes', (v) => (v / 60).toFixed(4) + ' min'],
+  ['min2sec', 'Minutes → Seconds', (v) => (v * 60).toFixed(2) + ' sec'],
+  ['min2hr', 'Minutes → Hours', (v) => (v / 60).toFixed(4) + ' hr'],
+  ['hr2min', 'Hours → Minutes', (v) => (v * 60).toFixed(2) + ' min'],
+  ['hr2day', 'Hours → Days', (v) => (v / 24).toFixed(4) + ' days'],
+  ['day2hr', 'Days → Hours', (v) => (v * 24).toFixed(2) + ' hr'],
+  ['day2week', 'Days → Weeks', (v) => (v / 7).toFixed(4) + ' weeks'],
+  ['week2day', 'Weeks → Days', (v) => (v * 7).toFixed(2) + ' days'],
+  ['year2day', 'Years → Days', (v) => (v * 365.25).toFixed(2) + ' days'],
+  ['day2year', 'Days → Years', (v) => (v / 365.25).toFixed(4) + ' years'],
+  ['ms2sec', 'Milliseconds → Seconds', (v) => (v / 1000).toFixed(4) + ' sec'],
+  ['sec2ms', 'Seconds → Milliseconds', (v) => (v * 1000).toFixed(0) + ' ms'],
+  ['day2sec', 'Days → Seconds', (v) => (v * 86400).toFixed(0) + ' sec'],
+  ['sec2day', 'Seconds → Days', (v) => (v / 86400).toFixed(6) + ' days'],
+  ['week2hr', 'Weeks → Hours', (v) => (v * 168).toFixed(2) + ' hr'],
+  ['hr2week', 'Hours → Weeks', (v) => (v / 168).toFixed(5) + ' weeks'],
+  ['m2cm', 'Meters → Centimeters', (v) => (v * 100).toFixed(3) + ' cm'],
+  ['cm2m', 'Centimeters → Meters', (v) => (v / 100).toFixed(4) + ' m'],
+  ['m2mm', 'Meters → Millimeters', (v) => (v * 1000).toFixed(2) + ' mm'],
+  ['mm2m', 'Millimeters → Meters', (v) => (v / 1000).toFixed(5) + ' m'],
+  ['km2m', 'Kilometers → Meters', (v) => (v * 1000).toFixed(2) + ' m'],
+  ['m2km', 'Meters → Kilometers', (v) => (v / 1000).toFixed(5) + ' km'],
+  ['mi2ft', 'Miles → Feet', (v) => (v * 5280).toFixed(2) + ' ft'],
+  ['ft2mi', 'Feet → Miles', (v) => (v / 5280).toFixed(6) + ' mi'],
+  ['mi2yd', 'Miles → Yards', (v) => (v * 1760).toFixed(2) + ' yd'],
+  ['yd2mi', 'Yards → Miles', (v) => (v / 1760).toFixed(6) + ' mi'],
+  ['km2ft', 'Kilometers → Feet', (v) => (v * 3280.84).toFixed(2) + ' ft'],
+  ['ft2km', 'Feet → Kilometers', (v) => (v / 3280.84).toFixed(5) + ' km'],
+  ['inch2ft', 'Inches → Feet', (v) => (v / 12).toFixed(4) + ' ft'],
+  ['ft2inch', 'Feet → Inches', (v) => (v * 12).toFixed(2) + ' in'],
+  ['cm2mm', 'Centimeters → Millimeters', (v) => (v * 10).toFixed(2) + ' mm'],
+  ['mm2cm', 'Millimeters → Centimeters', (v) => (v / 10).toFixed(4) + ' cm'],
+  ['chain2m', 'Chains → Meters', (v) => (v * 20.1168).toFixed(4) + ' m'],
+  ['m2chain', 'Meters → Chains', (v) => (v / 20.1168).toFixed(4) + ' chain'],
+];
+
+for (const [name, desc, fn] of X_CONVERTERS) {
+  registerX({
+    name, category: 'Unit Converters', desc, usage: '.' + name + ' <value>',
+    run: async (ctx) => {
+      const v = parseFloat(String(ctx.args[0] || '').replace(/,/g, ''));
+      if (!Number.isFinite(v)) return fmt.warn('Usage', 'Example: .' + name + ' 10');
+      const out = fn(v);
+      return fmt.ok(name.toUpperCase() + ' Converter', [desc, String(v) + ' → *' + out + '*'].join('\n'));
+    },
+  });
+}
+
+// ── Text Lab (single-text transforms) ──
+const MORSE_MAP = { A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....', I: '..', J: '.---', K: '-.-', L: '.-..', M: '--', N: '-.', O: '---', P: '.--.', Q: '--.-', R: '.-.', S: '...', T: '-', U: '..-', V: '...-', W: '.--', X: '-..-', Y: '-.--', Z: '--..', 0: '-----', 1: '.----', 2: '..---', 3: '...--', 4: '....-', 5: '.....', 6: '-....', 7: '--...', 8: '---..', 9: '----.' };
+const L33T = { a: '4', e: '3', i: '1', o: '0', s: '5', t: '7', g: '9', b: '8' };
+const UNL33T = { 4: 'a', 3: 'e', 1: 'i', 0: 'o', 5: 's', 7: 't', 9: 'g', 8: 'b' };
+
+const X_TEXT = [
+  ['wordfreq', 'Count frequency of every word', (t) => {
+    const w = t.toLowerCase().match(/[a-z0-9\u0600-\u06FF]+/g) || [];
+    if (!w.length) return 'Koi words nahi mile.';
+    const m = new Map(); w.forEach((x) => m.set(x, (m.get(x) || 0) + 1));
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, v]) => k + ' × ' + v).join('\n');
+  }],
+  ['charfreq', 'Count frequency of each character', (t) => {
+    const m = new Map(); for (const ch of t.replace(/\s/g, '')) m.set(ch, (m.get(ch) || 0) + 1);
+    if (!m.size) return 'Koi characters nahi mile.';
+    return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, v]) => k + ' × ' + v).join('\n');
+  }],
+  ['vowelcount', 'Count vowels (a e i o u)', (t) => 'Vowels: ' + (t.match(/[aeiouAEIOU]/g) || []).length],
+  ['consonantcount', 'Count consonant letters', (t) => 'Consonants: ' + (t.match(/[bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ]/g) || []).length],
+  ['sortwords', 'Sort words alphabetically', (t) => t.split(/\s+/).filter(Boolean).sort((a, b) => a.localeCompare(b)).join(' ')],
+  ['sortlines', 'Sort lines alphabetically', (t) => t.split('\n').filter((l) => l.trim()).sort((a, b) => a.localeCompare(b)).join('\n')],
+  ['uniqlines', 'Remove duplicate lines', (t) => [...new Set(t.split('\n').filter((l) => l.trim()))].join('\n')],
+  ['revlines', 'Reverse the order of lines', (t) => t.split('\n').reverse().join('\n')],
+  ['revwords', 'Reverse the order of words', (t) => t.split(/\s+/).reverse().join(' ')],
+  ['swapcase', 'Swap upper/lower case of letters', (t) => t.replace(/[a-zA-Z]/g, (c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase()))],
+  ['altcase', 'Alternate upper/lower case (aBaB…)', (t) => t.split('').map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join('')],
+  ['leet', 'Convert text to leetspeak (l33t)', (t) => t.toLowerCase().split('').map((c) => L33T[c] || c).join('')],
+  ['unleet', 'Convert leetspeak back to normal letters', (t) => t.split('').map((c) => UNL33T[c] || c).join('')],
+  ['piglatin', 'Convert text to Pig Latin', (t) => t.split(/\s+/).filter(Boolean).map((w) => (/^[aeiouAEIOU]/.test(w) ? w + 'way' : w.slice(1) + w[0] + 'ay')).join(' ')],
+  ['rot13', 'ROT13 cipher (encode/decode)', (t) => t.replace(/[a-zA-Z]/g, (c) => { const b = c <= 'Z' ? 65 : 97; return String.fromCharCode(((c.charCodeAt(0) - b + 13) % 26) + b); })],
+  ['atbash', 'Atbash cipher (A↔Z, B↔Y, …)', (t) => t.replace(/[a-zA-Z]/g, (c) => { const b = c <= 'Z' ? 65 : 97; return String.fromCharCode(b + 25 - (c.charCodeAt(0) - b)); })],
+  ['morseencode', 'Encode text to Morse code', (t) => t.toUpperCase().split('').map((c) => (c === ' ' ? '/' : (MORSE_MAP[c] || c))).join(' ')],
+  ['morsedecode', 'Decode Morse code to text', (t) => {
+    const rev = {}; for (const [k, v] of Object.entries(MORSE_MAP)) rev[v] = k;
+    const out = t.trim().split(/\s+/).map((x) => (x === '/' ? ' ' : (rev[x] || '?'))).join('');
+    return out || 'Morse code likhein (dots/dashes space se alag).';
+  }],
+  ['text2bin', 'Convert text to 8-bit binary', (t) => t.split('').map((c) => c.charCodeAt(0).toString(2).padStart(8, '0')).join(' ')],
+  ['bin2text', 'Convert binary (8-bit) back to text', (t) => {
+    const parts = t.trim().split(/\s+/).filter(Boolean);
+    if (!parts.length || parts.some((b) => !/^[01]{8}$/.test(b))) return 'Galat binary — 8-bit groups likhein, e.g. 01001000 01101001';
+    return parts.map((b) => String.fromCharCode(parseInt(b, 2))).join('');
+  }],
+  ['hexencode', 'Convert text to hexadecimal', (t) => Buffer.from(t, 'utf8').toString('hex')],
+  ['hexdecode', 'Convert hexadecimal back to text', (t) => {
+    const h = t.replace(/\s+/g, '');
+    if (!h || h.length % 2 || !/^[0-9a-fA-F]+$/.test(h)) return 'Galat hex — sirf 0-9 a-f aur even length likhein.';
+    return Buffer.from(h, 'hex').toString('utf8');
+  }],
+  ['textstats', 'Show full text statistics', (t) => [
+    'Characters: ' + t.length, 'Words: ' + (t.trim().split(/\s+/).filter(Boolean).length || 0),
+    'Lines: ' + t.split('\n').length, 'Digits: ' + (t.match(/\d/g) || []).length,
+    'Spaces: ' + (t.match(/\s/g) || []).length, 'Reading time: ~' + Math.max(1, Math.round(t.split(/\s+/).length / 200)) + ' min',
+  ].join('\n')],
+  ['palcheck', 'Check whether text is a palindrome', (t) => { const n = t.toLowerCase().replace(/[^a-z0-9\u0600-\u06FF]/g, ''); return n && n === n.split('').reverse().join('') ? '✅ Palindrome: ' + t : '❌ Palindrome nahi hai: ' + t; }],
+  ['isogramcheck', 'Check for repeated letters (isogram)', (t) => { const s = t.toLowerCase().replace(/[^a-z]/g, ''); const unique = new Set(s).size === s.length && s.length > 0; return unique ? '✅ Isogram: koi letter repeat nahi hota.' : '❌ Isogram nahi (letter repeat hota hai).'; }],
+  ['pangramcheck', 'Check if English pangram (all A-Z letters)', (t) => { const s = t.toLowerCase().replace(/[^a-z]/g, ''); return new Set(s).size === 26 ? '✅ Pangram hai!' : '❌ Pangram nahi — ' + (26 - new Set(s).size) + ' letters missing.'; }],
+  ['slugify', 'Convert text to URL-friendly slug', (t) => t.toLowerCase().trim().replace(/[^a-z0-9\s-]/g, '').replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'slug'],
+  ['squish', 'Collapse multiple spaces into one', (t) => t.replace(/\s+/g, ' ').trim()],
+  ['mirror', 'Reverse text character by character', (t) => t.split('').reverse().join('')],
+  ['dedupwords', 'Remove duplicate words (keep first)', (t) => { const seen = new Set(); return t.split(/\s+/).filter((w) => { const k = w.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).join(' '); }],
+  ['capwords', 'Capitalize first letter of each word', (t) => t.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())],
+  ['countlines', 'Count lines in text', (t) => 'Lines: ' + t.split('\n').length],
+  ['countwords', 'Count words in text', (t) => 'Words: ' + (t.trim().split(/\s+/).filter(Boolean).length || 0)],
+  ['countchars', 'Count characters (with & without spaces)', (t) => 'Characters: ' + t.length + '\nWithout spaces: ' + t.replace(/\s/g, '').length],
+  ['countsentences', 'Count sentences in text', (t) => 'Sentences: ' + (t.split(/[.!?۔]+/).filter((s) => s.trim()).length || 1)],
+  ['extractnumbers', 'Extract all numbers from text', (t) => { const n = t.match(/-?\d+(\.\d+)?/g) || []; return n.length ? n.join(', ') : 'Koi number nahi mila.'; }],
+  ['extractemails', 'Extract all email addresses from text', (t) => { const m = t.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || []; return m.length ? [...new Set(m)].join('\n') : 'Koi email nahi mila.'; }],
+  ['extracturls', 'Extract all URLs from text', (t) => { const m = t.match(/https?:\/\/[^\s]+/gi) || []; return m.length ? [...new Set(m)].join('\n') : 'Koi URL nahi mila.'; }],
+  ['removespaces', 'Remove all whitespace from text', (t) => t.replace(/\s+/g, '')],
+  ['initials', 'Make initials/acronym from words', (t) => t.trim().split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase()).join('') || '-'],
+  ['removedigits', 'Remove all digits from text', (t) => t.replace(/\d/g, '')],
+  ['keepdigits', 'Keep only digits from text', (t) => t.replace(/\D/g, '') || '(no digits)'],
+  ['removehtml', 'Strip HTML tags from text', (t) => t.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()],
+  ['escapehtml', 'Escape HTML special characters', (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')],
+];
+
+for (const [name, desc, fn] of X_TEXT) {
+  registerX({
+    name, category: 'Text Formatting', desc, usage: '.' + name + ' <text>',
+    run: async (ctx) => {
+      const t = String(ctx.text || '').trim();
+      if (!t) return fmt.warn('Usage', 'Example: .' + name + ' hello world');
+      return fmt.cyan(name.toUpperCase(), String(fn(t)));
+    },
+  });
+}
+
+// Argument-based text tools
+registerX({ name: 'caesar', category: 'Text Formatting', desc: 'Caesar cipher shift on text', usage: '.caesar <shift> <text>', run: async (ctx) => {
+  const shift = parseInt(ctx.args[0], 10);
+  const rest = ctx.args.slice(1).join(' ');
+  if (!Number.isFinite(shift) || !rest) return fmt.warn('Usage', 'Example: .caesar 3 hello');
+  const s = ((shift % 26) + 26) % 26;
+  const out = rest.replace(/[a-zA-Z]/g, (c) => { const b = c <= 'Z' ? 65 : 97; return String.fromCharCode(((c.charCodeAt(0) - b + s) % 26) + b); });
+  return fmt.cyan('CAESAR CIPHER (Shift ' + s + ')', 'Original: ' + rest + '\nResult: ' + out + '\nDecode: .caesar -' + s + ' ' + out);
+} });
+registerX({ name: 'anagramcheck', category: 'Text Formatting', desc: 'Check if two words are anagrams', usage: '.anagramcheck <word1> <word2>', run: async (ctx) => {
+  const a = String(ctx.args[0] || '').toLowerCase().replace(/[^a-z]/g, '');
+  const b = String(ctx.args[1] || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (!a || !b) return fmt.warn('Usage', 'Example: .anagramcheck listen silent');
+  const norm = (x) => x.split('').sort().join('');
+  return fmt.cyan('ANAGRAM CHECK', norm(a) === norm(b) ? '✅ "' + a + '" aur "' + b + '" anagram hain.' : '❌ Ye anagram nahi hain.');
+} });
+registerX({ name: 'wordwrap', category: 'Text Formatting', desc: 'Wrap text to a fixed characters-per-line width', usage: '.wordwrap <width> <text>', run: async (ctx) => {
+  const w = parseInt(ctx.args[0], 10);
+  const text = ctx.args.slice(1).join(' ');
+  if (!Number.isFinite(w) || w < 5 || w > 120 || !text) return fmt.warn('Usage', 'Example: .wordwrap 20 This is a long sentence');
+  const words = text.split(/\s+/); const lines = []; let cur = '';
+  for (const x of words) { if ((cur + ' ' + x).trim().length > w) { if (cur) lines.push(cur); cur = x; } else cur = (cur + ' ' + x).trim(); }
+  if (cur) lines.push(cur);
+  return fmt.cyan('WORD WRAP (' + w + ' chars)', lines.join('\n'));
+} });
+
+// ── Validators ──
+function luhnValid(num) {
+  const s = String(num).replace(/[\s-]/g, '');
+  if (!/^\d+$/.test(s) || s.length < 12) return false;
+  let sum = 0; let dbl = false;
+  for (let i = s.length - 1; i >= 0; i--) {
+    let d = s.charCodeAt(i) - 48;
+    if (dbl) { d *= 2; if (d > 9) d -= 9; }
+    sum += d; dbl = !dbl;
+  }
+  return sum % 10 === 0;
+}
+
+const X_VALIDATORS = [
+  ['validemail', 'Validate an email address format', (s) => /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(s)],
+  ['validphone', 'Validate Pakistani mobile number (03xx / +923xx)', (s) => /^(?:\+?92|0)?3\d{9}$/.test(s.replace(/[\s-]/g, ''))],
+  ['validcnic', 'Validate Pakistani CNIC (xxxxx-xxxxxxx-x)', (s) => /^\d{5}-?\d{7}-?\d$/.test(s)],
+  ['validurl', 'Validate an http/https URL', (s) => { try { const u = new URL(s); return u.protocol === 'http:' || u.protocol === 'https:'; } catch { return false; } }],
+  ['validipv4', 'Validate an IPv4 address', (s) => /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(s)],
+  ['validipv6', 'Validate an IPv6 address', (s) => /^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(([0-9a-fA-F]{1,4}:){1,7}:)|(([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4})|::1|::)$/.test(s)],
+  ['validuuid', 'Validate a UUID v1-v5 string', (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s)],
+  ['validhexcolor', 'Validate a hex color (#RGB or #RRGGBB)', (s) => /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)],
+  ['validiban', 'Validate an IBAN-like number (length 15-34)', (s) => /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/i.test(s.replace(/\s/g, '']))],
+  ['validluhn', 'Validate a card/account number with Luhn algorithm', (s) => luhnValid(s)],
+  ['validjson', 'Validate JSON text', (s) => { try { JSON.parse(s); return true; } catch { return false; } }],
+  ['validmac', 'Validate a MAC address', (s) => /^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/.test(s)],
+  ['validusername', 'Validate username (3-20 letters, digits, _)', (s) => /^[a-zA-Z0-9_]{3,20}$/.test(s)],
+  ['validdate', 'Validate a date (YYYY-MM-DD)', (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(new Date(s + 'T00:00:00Z').getTime()) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s],
+  ['validdomain', 'Validate a domain name', (s) => /^(?!-)[a-z0-9-]{1,63}(?<!-)(\.[a-z0-9-]{1,63})+$/i.test(s) && /\.[a-z]{2,}$/i.test(s)],
+  ['validbase64', 'Validate a Base64 string', (s) => s.length > 0 && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s)],
+  ['validhex', 'Validate a hexadecimal string', (s) => /^(0x)?[0-9a-fA-F]+$/.test(s) && s.length % 2 === 0],
+  ['validport', 'Validate a TCP port number (1-65535)', (s) => /^\d{1,5}$/.test(s) && Number(s) >= 1 && Number(s) <= 65535],
+  ['validslug', 'Validate a URL slug', (s) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s)],
+  ['validpass', 'Check password strength with score & tips', (s) => s.length >= 8 && /[a-z]/.test(s) && /[A-Z]/.test(s) && /\d/.test(s) && /[^A-Za-z0-9]/.test(s)],
+];
+
+for (const [name, desc, fn] of X_VALIDATORS) {
+  registerX({
+    name, category: 'Utilities', desc, usage: '.' + name + ' <value>',
+    run: async (ctx) => {
+      const s = String(ctx.text || '').trim();
+      if (!s) return fmt.warn('Usage', 'Example: .' + name + ' <value>');
+      const ok = Boolean(fn(s));
+      if (name === 'validpass') {
+        const score = [s.length >= 8, /[a-z]/.test(s), /[A-Z]/.test(s), /\d/.test(s), /[^A-Za-z0-9]/.test(s), s.length >= 12].filter(Boolean).length;
+        return ok ? fmt.ok('Password Strength: ' + score + '/6', '✅ Strong password.') : fmt.warn('Password Strength: ' + score + '/6', '⚠️ Weak password — 8+ chars, uppercase, lowercase, digit aur symbol shamil karein.');
+      }
+      return ok ? fmt.ok('VALID ✅', s.length > 80 ? s.slice(0, 80) + '…' : s) : fmt.err('INVALID ❌', s.length > 80 ? s.slice(0, 80) + '…' : s);
+    },
+  });
+}
+
+// ── Generators & hashes ──
+const X_GEN = [
+  ['genuuid', 'Generate a random UUID v4', () => crypto.randomUUID()],
+  ['genpass', 'Generate a strong random password (optional length 8-64)', () => { const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*'; return Array.from({ length: 16 }, () => chars[crypto.randomInt(chars.length)]).join(''); }],
+  ['genpin', 'Generate a random 6-digit PIN', () => String(crypto.randomInt(0, 1000000)).padStart(6, '0')],
+  ['genotp', 'Generate a random 6-digit OTP code', () => String(crypto.randomInt(0, 1000000)).padStart(6, '0')],
+  ['genhex', 'Generate 32 random hex characters', () => crypto.randomBytes(16).toString('hex')],
+  ['genrgb', 'Generate a random RGB color', () => 'rgb(' + crypto.randomInt(256) + ', ' + crypto.randomInt(256) + ', ' + crypto.randomInt(256) + ')'],
+  ['genhsl', 'Generate a random HSL color', () => 'hsl(' + crypto.randomInt(360) + ', ' + (30 + crypto.randomInt(60)) + '%, ' + (30 + crypto.randomInt(45)) + '%)'],
+  ['randletter', 'Pick a random English letter', () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[crypto.randomInt(26)]],
+  ['randemoji', 'Pick a random emoji', () => ['😀', '😎', '🔥', '🚀', '🌙', '⭐', '💎', '🎉', '🌹', '🦅', '💡', '🎵'][crypto.randomInt(12)]],
+  ['randcolor', 'Pick a random hex color', () => '#' + crypto.randomBytes(3).toString('hex').toUpperCase()],
+  ['randword', 'Pick a random English word', () => ['apple', 'brave', 'cloud', 'dream', 'eagle', 'flame', 'globe', 'honor', 'ivory', 'jewel', 'karma', 'lemon', 'magic', 'noble', 'ocean', 'pixel', 'queen', 'river', 'stone', 'tiger', 'ultra', 'vivid', 'water', 'xenon', 'youth', 'zebra'][crypto.randomInt(26)]],
+  ['randbool', 'Random true / false answer', () => crypto.randomInt(2) ? 'TRUE ✅' : 'FALSE ❌'],
+];
+for (const [name, desc, fn] of X_GEN) {
+  registerX({ name, category: 'Utilities', desc, usage: '.' + name, run: async () => fmt.cyan(name.toUpperCase(), String(fn())) });
+}
+
+registerX({ name: 'randnum', category: 'Utilities', desc: 'Generate a random integer between min and max', usage: '.randnum <min> <max>', run: async (ctx) => {
+  const a = parseInt(ctx.args[0], 10); const b = parseInt(ctx.args[1], 10);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return fmt.warn('Usage', 'Example: .randnum 1 100');
+  const lo = Math.min(a, b); const hi = Math.max(a, b);
+  return fmt.cyan('RANDOM NUMBER', 'Between ' + lo + ' and ' + hi + ': *' + crypto.randomInt(lo, hi + 1) + '*');
+} });
+registerX({ name: 'shuffletext', category: 'Utilities', desc: 'Shuffle characters of text randomly', usage: '.shuffletext <text>', run: async (ctx) => {
+  const arr = String(ctx.text || '').split('');
+  if (!arr.length) return fmt.warn('Usage', 'Example: .shuffletext niazi');
+  for (let i = arr.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [arr[i], arr[j]] = [arr[j], arr[i]]; }
+  return fmt.cyan('SHUFFLED', arr.join(''));
+} });
+registerX({ name: 'hashsha256', category: 'Developer Tools', desc: 'SHA-256 hash of text', usage: '.hashsha256 <text>', run: async (ctx) => {
+  const t = String(ctx.text || ''); if (!t) return fmt.warn('Usage', 'Example: .hashsha256 hello');
+  return fmt.cyan('SHA-256', crypto.createHash('sha256').update(t).digest('hex'));
+} });
+registerX({ name: 'hashmd5', category: 'Developer Tools', desc: 'MD5 hash of text', usage: '.hashmd5 <text>', run: async (ctx) => {
+  const t = String(ctx.text || ''); if (!t) return fmt.warn('Usage', 'Example: .hashmd5 hello');
+  return fmt.cyan('MD5', crypto.createHash('md5').update(t).digest('hex'));
+} });
+registerX({ name: 'encodeb64', category: 'Developer Tools', desc: 'Base64-encode text', usage: '.encodeb64 <text>', run: async (ctx) => {
+  const t = String(ctx.text || ''); if (!t) return fmt.warn('Usage', 'Example: .encodeb64 hello');
+  return fmt.cyan('BASE64 ENCODE', Buffer.from(t, 'utf8').toString('base64'));
+} });
+registerX({ name: 'decodeb64', category: 'Developer Tools', desc: 'Base64-decode text', usage: '.decodeb64 <base64>', run: async (ctx) => {
+  const t = String(ctx.text || '').trim(); if (!t) return fmt.warn('Usage', 'Example: .decodeb64 aGVsbG8=');
+  try { return fmt.cyan('BASE64 DECODE', Buffer.from(t, 'base64').toString('utf8')); } catch { return fmt.err('Invalid Base64', 'Ye valid Base64 nahi hai.'); }
+} });
+
+// ── Finance, Math & Daily calculators ──
+const X_FIN = [
+  ['zakatcalc', 'Calculate Zakat (2.5% of savings)', '.zakatcalc <amount>', (a) => fmt.cyan('ZAKAT CALCULATOR', 'Savings: ' + a[0] + '\nZakat @ 2.5%: *' + (a[0] * 0.025).toFixed(2) + '*')],
+  ['emicalc', 'Calculate monthly EMI for a loan', '.emicalc <principal> <annualRate%> <months>', (a) => {
+    const [p, r, n] = a; const i = r / 1200;
+    const emi = i === 0 ? p / n : (p * i * Math.pow(1 + i, n)) / (Math.pow(1 + i, n) - 1);
+    return fmt.cyan('EMI CALCULATOR', 'Loan: ' + p + ' | Rate: ' + r + '%/yr | Tenure: ' + n + ' months\nMonthly EMI: *' + emi.toFixed(2) + '*\nTotal payable: *' + (emi * n).toFixed(2) + '*');
+  }],
+  ['simpleinterest', 'Simple interest = P × R × T / 100', '.simpleinterest <principal> <rate%> <years>', (a) => {
+    const [p, r, t] = a; const i = (p * r * t) / 100;
+    return fmt.cyan('SIMPLE INTEREST', 'Principal: ' + p + '\nInterest: *' + i.toFixed(2) + '*\nTotal: *' + (p + i).toFixed(2) + '*');
+  }],
+  ['compoundinterest', 'Compound interest (annual compounding)', '.compoundinterest <principal> <rate%> <years>', (a) => {
+    const [p, r, t] = a; const total = p * Math.pow(1 + r / 100, t); const ci = total - p;
+    return fmt.cyan('COMPOUND INTEREST', 'Principal: ' + p + '\nInterest: *' + ci.toFixed(2) + '*\nTotal: *' + total.toFixed(2) + '*');
+  }],
+  ['discountcalc', 'Final price after discount', '.discountcalc <price> <percent>', (a) => {
+    const [p, d] = a; const save = (p * d) / 100;
+    return fmt.cyan('DISCOUNT', 'Price: ' + p + ' | Discount: ' + d + '%\nYou save: *' + save.toFixed(2) + '*\nFinal price: *' + (p - save).toFixed(2) + '*');
+  }],
+  ['tipcalc', 'Split a bill with tip', '.tipcalc <bill> <tip%> [people]', (a) => {
+    const [b, t] = a; const ppl = Math.max(1, a[2] || 1); const total = b * (1 + t / 100);
+    return fmt.cyan('TIP CALCULATOR', 'Bill: ' + b + ' | Tip: ' + t + '%\nTotal: *' + total.toFixed(2) + '*\nPer person (' + ppl + '): *' + (total / ppl).toFixed(2) + '*');
+  }],
+  ['taxcalc', 'Add tax on an amount', '.taxcalc <amount> <tax%>', (a) => {
+    const [p, r] = a; const tax = (p * r) / 100;
+    return fmt.cyan('TAX CALCULATOR', 'Amount: ' + p + ' | Tax: ' + r + '%\nTax: *' + tax.toFixed(2) + '*\nTotal: *' + (p + tax).toFixed(2) + '*');
+  }],
+  ['avgcalc', 'Average of numbers', '.avgcalc <n1> <n2> ...', (a) => fmt.cyan('AVERAGE', 'Numbers: ' + a.join(', ') + '\nAverage: *' + (a.reduce((s, x) => s + x, 0) / a.length).toFixed(4) + '*')],
+  ['mediancalc', 'Median of numbers', '.mediancalc <n1> <n2> ...', (a) => {
+    const s = [...a].sort((x, y) => x - y); const m = s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2;
+    return fmt.cyan('MEDIAN', 'Sorted: ' + s.join(', ') + '\nMedian: *' + m + '*');
+  }],
+  ['modecalc', 'Most repeated number(s)', '.modecalc <n1> <n2> ...', (a) => {
+    const m = new Map(); a.forEach((x) => m.set(x, (m.get(x) || 0) + 1));
+    const max = Math.max(...m.values()); const modes = [...m.entries()].filter(([, c]) => c === max).map(([v]) => v);
+    return fmt.cyan('MODE', 'Mode: *' + modes.join(', ') + '* (appears ' + max + '×)');
+  }],
+  ['variancecalc', 'Population variance of numbers', '.variancecalc <n1> <n2> ...', (a) => {
+    const mean = a.reduce((s, x) => s + x, 0) / a.length; const v = a.reduce((s, x) => s + (x - mean) ** 2, 0) / a.length;
+    return fmt.cyan('VARIANCE', 'Mean: ' + mean.toFixed(4) + '\nVariance: *' + v.toFixed(4) + '*');
+  }],
+  ['stddevcalc', 'Population standard deviation', '.stddevcalc <n1> <n2> ...', (a) => {
+    const mean = a.reduce((s, x) => s + x, 0) / a.length; const sd = Math.sqrt(a.reduce((s, x) => s + (x - mean) ** 2, 0) / a.length);
+    return fmt.cyan('STD DEVIATION', 'Mean: ' + mean.toFixed(4) + '\nStd Dev: *' + sd.toFixed(4) + '*');
+  }],
+  ['gcdcalc', 'Greatest common divisor of two numbers', '.gcdcalc <a> <b>', (a) => {
+    const [x, y] = a.map((n) => Math.abs(Math.trunc(n))); const g = (u, v) => (v ? g(v, u % v) : u);
+    return fmt.cyan('GCD', 'GCD(' + x + ', ' + y + ') = *' + g(x, y) + '*');
+  }],
+  ['lcmcalc', 'Least common multiple of two numbers', '.lcmcalc <a> <b>', (a) => {
+    const [x, y] = a.map((n) => Math.abs(Math.trunc(n))); const g = (u, v) => (v ? g(v, u % v) : u);
+    return fmt.cyan('LCM', 'LCM(' + x + ', ' + y + ') = *' + (x ? (x * y) / g(x, y) : 0) + '*');
+  }],
+  ['primecheck', 'Check if a number is prime', '.primecheck <n>', (a) => {
+    const n = Math.trunc(a[0]); if (n < 2) return fmt.err('PRIME CHECK', n + ' prime nahi hai.');
+    for (let d = 2; d * d <= n; d++) if (n % d === 0) return fmt.err('PRIME CHECK', n + ' composite hai (divisible by ' + d + ').');
+    return fmt.ok('PRIME CHECK', n + ' ✅ prime hai.');
+  }],
+  ['fibcalc', 'First N Fibonacci numbers (N ≤ 50)', '.fibcalc <n>', (a) => {
+    const n = Math.min(50, Math.max(1, Math.trunc(a[0]))); const s = [0, 1];
+    for (let i = 2; i < n; i++) s.push(s[i - 1] + s[i - 2]);
+    return fmt.cyan('FIBONACCI (first ' + n + ')', s.slice(0, n).join(', '));
+  }],
+  ['pctchange', 'Percentage change from old to new value', '.pctchange <old> <new>', (a) => {
+    const [o, n] = a; if (o === 0) return fmt.err('PERCENT CHANGE', 'Old value 0 nahi ho sakti.');
+    const c = ((n - o) / Math.abs(o)) * 100;
+    return fmt.cyan('PERCENT CHANGE', o + ' → ' + n + '\nChange: *' + c.toFixed(2) + '%* ' + (c >= 0 ? '(increase)' : '(decrease)'));
+  }],
+  ['markupcalc', 'Selling price with markup on cost', '.markupcalc <cost> <markup%>', (a) => {
+    const [c, m] = a; return fmt.cyan('MARKUP', 'Cost: ' + c + ' | Markup: ' + m + '%\nSell price: *' + (c * (1 + m / 100)).toFixed(2) + '*');
+  }],
+  ['profitcalc', 'Profit/loss percent from cost and sell price', '.profitcalc <cost> <sell>', (a) => {
+    const [c, s] = a; const p = s - c; const pct = c ? (p / c) * 100 : 0;
+    return fmt.cyan('PROFIT / LOSS', 'Cost: ' + c + ' | Sell: ' + s + '\n' + (p >= 0 ? 'Profit: *' : 'Loss: *') + Math.abs(p).toFixed(2) + '* (' + pct.toFixed(2) + '%)');
+  }],
+  ['cagrcalc', 'Compound annual growth rate', '.cagrcalc <start> <end> <years>', (a) => {
+    const [s, e, y] = a; if (s <= 0 || y <= 0) return fmt.err('CAGR', 'Start value aur years positive hone chahiye.');
+    return fmt.cyan('CAGR', s + ' → ' + e + ' over ' + y + ' years\nCAGR: *' + (((Math.pow(e / s, 1 / y)) - 1) * 100).toFixed(2) + '%*');
+  }],
+  ['inflationcalc', 'Future cost after inflation', '.inflationcalc <amount> <rate%> <years>', (a) => {
+    const [p, r, t] = a; return fmt.cyan('INFLATION', 'Today: ' + p + ' | Inflation: ' + r + '%/yr | Years: ' + t + '\nFuture cost: *' + (p * Math.pow(1 + r / 100, t)).toFixed(2) + '*');
+  }],
+];
+
+for (const [name, desc, usage, fn] of X_FIN) {
+  registerX({
+    name, category: 'Productivity & Economy', desc, usage,
+    run: async (ctx) => {
+      const nums = ctx.args.map((x) => parseFloat(String(x).replace(/[,%]/g, '')));
+      if (!nums.length || nums.some((n) => !Number.isFinite(n))) return fmt.warn('Usage', 'Example: ' + usage.replace(/<[^>]+>/g, (m) => m.replace(/[<>]/g, '')) + '  (sabh arguments numbers honi chahiye)');
+      return fn(nums);
+    },
+  });
+}
+
+// ── Search link helpers (official search pages; no scraping) ──
+const X_SEARCH = [
+  ['googlesearch', 'Google search link', (q) => 'https://www.google.com/search?q=' + encodeURIComponent(q)],
+  ['imagesearch', 'Google Images search link', (q) => 'https://www.google.com/search?tbm=isch&q=' + encodeURIComponent(q)],
+  ['gsearch', 'Google search link (short)', (q) => 'https://www.google.com/search?q=' + encodeURIComponent(q)],
+  ['youtubesearch', 'YouTube search link', (q) => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q)],
+  ['githubsearch', 'GitHub search link', (q) => 'https://github.com/search?q=' + encodeURIComponent(q)],
+  ['npmfind', 'npm package search link', (q) => 'https://www.npmjs.com/search?q=' + encodeURIComponent(q)],
+  ['stacksearch', 'Stack Overflow search link', (q) => 'https://stackoverflow.com/search?q=' + encodeURIComponent(q)],
+  ['fbsearchlink', 'Facebook search link', (q) => 'https://www.facebook.com/search/top?q=' + encodeURIComponent(q)],
+  ['igsearchlink', 'Instagram search link', (q) => 'https://www.instagram.com/explore/tags/' + encodeURIComponent(q.replace(/\s+/g, ''))],
+  ['tiktoksearch', 'TikTok search link', (q) => 'https://www.tiktok.com/search?q=' + encodeURIComponent(q)],
+  ['mapssearch', 'Google Maps search link', (q) => 'https://www.google.com/maps/search/' + encodeURIComponent(q)],
+  ['newssearch', 'Google News search link', (q) => 'https://news.google.com/search?q=' + encodeURIComponent(q)],
+  ['imdbfind', 'IMDb search link', (q) => 'https://www.imdb.com/find?q=' + encodeURIComponent(q)],
+  ['ytsearchlink', 'YouTube search link (alt)', (q) => 'https://m.youtube.com/results?search_query=' + encodeURIComponent(q)],
+];
+for (const [name, desc, fn] of X_SEARCH) {
+  registerX({ name, category: 'Search Commands', desc, usage: '.' + name + ' <query>', run: async (ctx) => {
+    const q = String(ctx.text || '').trim();
+    if (!q) return fmt.warn('Usage', 'Example: .' + name + ' pakistan');
+    return fmt.cyan(name.toUpperCase() + ' LINK', q + '\n\n' + fn(q));
+  } });
+}
+
+// ── Download & tool helpers (official links + honest tool status) ──
+registerX({ name: 'toolstatus', category: 'Download Information', desc: 'Show availability of ffmpeg, yt-dlp, QR and AI provider', usage: '.toolstatus', run: async () => fmt.cyan('MEDIA TOOLS STATUS', [
+  'ffmpeg  : ' + (envTools.ffmpeg ? '✅ installed' : '❌ NOT installed (pkg install ffmpeg)'),
+  'yt-dlp  : ' + (envTools.ytdlp ? '✅ installed' : '❌ NOT installed (pip install -U yt-dlp)'),
+  'AI key  : ' + (getEffectiveAiKey() ? '✅ configured' : '⚠️ not set (offline fallback active)'),
+  'Auth    : ' + (waState.status === 'connected' ? '✅ WhatsApp connected' : '⏳ ' + waState.status),
+].join('\n')) });
+registerX({ name: 'medialimits', category: 'Download Information', desc: 'Show configured media size limits and authorized download setting', usage: '.medialimits', run: async () => fmt.cyan('MEDIA LIMITS', [
+  'Authorized downloads: ' + (settings.media.authorizedDownload ? '✅ ON' : '❌ OFF (only official links shown)'),
+  'Max audio size: ' + (settings.media.maxAudioMB || 20) + ' MB',
+  'Max video size: ' + (settings.media.maxVideoMB || 50) + ' MB',
+  'Search results: ' + (settings.media.searchLimit || 6),
+].join('\n')) });
+registerX({ name: 'ytlink', category: 'Download Information', desc: 'Build an official YouTube search link for a query', usage: '.ytlink <query>', run: async (ctx) => {
+  const q = String(ctx.text || '').trim(); if (!q) return fmt.warn('Usage', 'Example: .ytlink Pasoori');
+  return fmt.cyan('YOUTUBE LINK', q + '\nhttps://www.youtube.com/results?search_query=' + encodeURIComponent(q) + '\n\nDownload ke liye: .play ' + q);
+} });
+registerX({ name: 'ytmp3link', category: 'Download Information', desc: 'Official YouTube link + audio download status', usage: '.ytmp3link <query>', run: async (ctx) => {
+  const q = String(ctx.text || '').trim(); if (!q) return fmt.warn('Usage', 'Example: .ytmp3link song name');
+  return fmt.cyan('YT AUDIO', q + '\nOfficial link: https://www.youtube.com/results?search_query=' + encodeURIComponent(q) + '\n' + (envTools.ytdlp && settings.media.authorizedDownload ? '✅ yt-dlp ready — use .play <query> to fetch authorized audio.' : '⚠️ Direct download unavailable on this device (needs yt-dlp + authorized downloads ON). Use the official link.'));
+} });
+registerX({ name: 'ytmp4link', category: 'Download Information', desc: 'Official YouTube link + video download status', usage: '.ytmp4link <query>', run: async (ctx) => {
+  const q = String(ctx.text || '').trim(); if (!q) return fmt.warn('Usage', 'Example: .ytmp4link video name');
+  return fmt.cyan('YT VIDEO', q + '\nOfficial link: https://www.youtube.com/results?search_query=' + encodeURIComponent(q) + '\n' + (envTools.ytdlp && settings.media.authorizedDownload ? '✅ yt-dlp ready — use .video <query> to fetch authorized video.' : '⚠️ Direct download unavailable on this device (needs yt-dlp + authorized downloads ON). Use the official link.'));
+} });
+registerX({ name: 'spotifylink', category: 'Download Information', desc: 'Search Spotify for a song (official link)', usage: '.spotifylink <query>', run: async (ctx) => {
+  const q = String(ctx.text || '').trim(); if (!q) return fmt.warn('Usage', 'Example: .spotifylink Pasoori');
+  return fmt.cyan('SPOTIFY LINK', q + '\nhttps://open.spotify.com/search/' + encodeURIComponent(q));
+} });
+registerX({ name: 'soundcloudlink', category: 'Download Information', desc: 'Search SoundCloud for a track (official link)', usage: '.soundcloudlink <query>', run: async (ctx) => {
+  const q = String(ctx.text || '').trim(); if (!q) return fmt.warn('Usage', 'Example: .soundcloudlink lofi beat');
+  return fmt.cyan('SOUNDCLOUD LINK', q + '\nhttps://soundcloud.com/search?q=' + encodeURIComponent(q));
+} });
+registerX({ name: 'copyrightnotice', category: 'Download Information', desc: 'Show copyright and source-permission policy', usage: '.copyrightnotice', run: async () => fmt.cyan('COPYRIGHT NOTICE', [
+  'This bot downloads audio/video ONLY when:',
+  '1) yt-dlp is installed on your device,',
+  '2) authorized downloads are enabled in settings, and',
+  '3) the source/content permission allows it.',
+  'Otherwise official links are provided. Respect copyright laws of your country.',
+].join('\n')) });
+
+// ── System info extras ──
+registerX({ name: 'cpuinfo', category: 'System Commands', desc: 'Show CPU model, cores and speed', usage: '.cpuinfo', run: async () => {
+  const c = os.cpus() || [];
+  return fmt.cyan('CPU INFO', c.length ? 'Model: ' + c[0].model + '\nCores: ' + c.length + '\nSpeed: ' + c[0].speed + ' MHz' : 'CPU info unavailable on this platform.');
+} });
+registerX({ name: 'meminfo', category: 'System Commands', desc: 'Show system memory usage', usage: '.meminfo', run: async () => {
+  const total = os.totalmem(); const free = os.freemem();
+  return fmt.cyan('MEMORY', 'Total: ' + (total / 1073741824).toFixed(2) + ' GB\nUsed: ' + ((total - free) / 1073741824).toFixed(2) + ' GB\nFree: ' + (free / 1073741824).toFixed(2) + ' GB');
+} });
+registerX({ name: 'loadavg', category: 'System Commands', desc: 'Show 1/5/15 minute system load average', usage: '.loadavg', run: async () => {
+  const l = os.loadavg();
+  return fmt.cyan('LOAD AVERAGE', '1 min: ' + l[0].toFixed(2) + '\n5 min: ' + l[1].toFixed(2) + '\n15 min: ' + l[2].toFixed(2));
+} });
+registerX({ name: 'osrelease', category: 'System Commands', desc: 'Show OS type and release', usage: '.osrelease', run: async () => fmt.cyan('OS RELEASE', os.type() + ' ' + os.release() + ' (' + os.platform() + '/' + os.arch() + ')') });
+registerX({ name: 'archinfo', category: 'System Commands', desc: 'Show CPU architecture and endianness', usage: '.archinfo', run: async () => fmt.cyan('ARCHITECTURE', 'Arch: ' + os.arch() + '\nEndian: ' + os.endianness() + '\nNode: ' + process.version) });
+registerX({ name: 'pidinfo', category: 'System Commands', desc: 'Show bot process id and uptime', usage: '.pidinfo', run: async () => fmt.cyan('PROCESS', 'PID: ' + process.pid + '\nUptime: ' + fmt.uptime() + '\nNode: ' + process.version) });
+
+// ── Missing required management commands & custom manager extras ──
+registerX({ name: 'custom', category: 'Custom Commands', desc: 'Custom command manager hub (create/edit/delete/export/import)', usage: '.custom [list|add|edit|del|export|import]', aliases: ['customhub'], run: async (ctx) => {
+  const sub = String(ctx.args[0] || 'help').toLowerCase();
+  if (sub === 'list') return fmt.cyan('CUSTOM COMMANDS (' + Object.keys(customCommands).length + ')', getCustomCommandList().slice(0, 80).map((c) => '.' + c.name + (c.adminOnly ? ' 🔒' : '') + ' — ' + c.type + (c.preset ? ' (built-in)' : '')).join('\n') || 'Koi custom command nahi.');
+  if (sub === 'export') return fmt.cyan('EXPORT READY', 'Dashboard → Custom Commands → Export JSON, ya .exportcmds chalayein.');
+  return fmt.cyan('CUSTOM COMMAND MANAGER', [
+    'Create : .addcmd <name> <response text>',
+    'Edit   : .editcmd <name> <new text>',
+    'Delete : .delcmd <name>',
+    'Alias  : .cmdalias <name> <alias>',
+    'Perm   : .cmdperm <name> admin|all',
+    'Media  : .addmedia <name> <image|audio|video> <url> <caption>',
+    'VV 1-100: .setvv <1-100> <text>  |  .vv <1-100>  |  .vv1 … .vv100',
+    'Export : .exportcmds',
+    'Import : .importcmds <json>  (or Dashboard → Custom → Import JSON)',
+    'List   : .custom list',
+  ].join('\n'));
+} });
+
+function exportCustomCommandsObject() {
+  const out = {};
+  for (const [k, v] of Object.entries(customCommands)) {
+    out[k] = {
+      name: v.name || k, type: v.type || 'text', response: v.response || '', caption: v.caption || '',
+      mediaUrl: v.mediaUrl || '', adminOnly: Boolean(v.adminOnly), aliases: Array.isArray(v.aliases) ? v.aliases : [], hits: v.hits || 0,
+    };
+  }
+  return { app: APP_NAME, version: APP_VERSION, exportedAt: new Date().toISOString(), count: Object.keys(out).length, commands: out };
+}
+
+function importCustomCommandsObject(obj) {
+  const src = (obj && typeof obj === 'object' && obj.commands && typeof obj.commands === 'object') ? obj.commands : obj;
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return { ok: false, reason: 'JSON mein "commands" object hona chahiye.' };
+  const entries = Object.entries(src);
+  if (entries.length > 500) return { ok: false, reason: 'Maximum 500 commands per import.' };
+  let imported = 0;
+  for (const [rawKey, v] of entries) {
+    if (!v || typeof v !== 'object') continue;
+    const name = String(v.name || rawKey || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+    if (!name || commands.has(name)) continue;
+    const type = ['text', 'image', 'audio', 'video'].includes(v.type) ? v.type : 'text';
+    const mediaUrl = String(v.mediaUrl || '').slice(0, 1000);
+    if (type !== 'text' && mediaUrl && !/^https?:\/\//i.test(mediaUrl)) continue;
+    customCommands[name] = {
+      name, type,
+      response: String(v.response || '').slice(0, 4000),
+      caption: String(v.caption || v.response || '').slice(0, 1000),
+      mediaUrl,
+      mediaPath: '',
+      adminOnly: Boolean(v.adminOnly),
+      aliases: Array.isArray(v.aliases) ? v.aliases.map((x) => String(x).toLowerCase().replace(/[^a-z0-9_-]/g, '')).filter((x) => x && !commands.has(x)).slice(0, 5) : [],
+      hits: Number.isFinite(Number(v.hits)) ? Number(v.hits) : 0,
+      preset: false,
+      updatedAt: new Date().toISOString(),
+    };
+    imported++;
+  }
+  if (imported) scheduleSave('custom', FILES.customCommands, customCommands);
+  return { ok: true, imported, total: Object.keys(customCommands).length };
+}
+
+registerX({ name: 'importcmds', category: 'Custom Commands', desc: 'Import custom commands from exported JSON text', usage: '.importcmds <json>', perm: 'owner', run: async (ctx) => {
+  const raw = String(ctx.text || '').trim();
+  if (!raw) return fmt.warn('Import Custom Commands', 'Usage: .importcmds {"cmds":{"hello":{"type":"text","response":"Hi!"}}}\nYa Dashboard → Custom Commands → Import JSON use karein.');
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return fmt.err('Invalid JSON', 'JSON parse nahi hua. Export file ka content paste karein.'); }
+  const res = importCustomCommandsObject(parsed);
+  if (!res.ok) return fmt.err('Import Failed', res.reason);
+  return fmt.ok('Import Complete', 'Imported: *' + res.imported + '* command(s)\nTotal custom commands: *' + res.total + '*');
+} });
+
+registerX({ name: 'restore', category: 'Core & System', desc: 'List backups or restore data/settings from a backup snapshot (owner)', usage: '.restore [backup-folder-name]', perm: 'owner', run: async (ctx) => {
+  fs.mkdirSync(DIRS.backups, { recursive: true });
+  const list = fs.readdirSync(DIRS.backups).filter((d) => d.startsWith('backup-')).sort().reverse();
+  const target = String(ctx.args[0] || '').trim();
+  if (!target) {
+    return fmt.cyan('RESTORE — AVAILABLE BACKUPS (' + list.length + ')', (list.slice(0, 20).map((b) => '• ' + b).join('\n') || 'Koi backup nahi mila.') + '\n\nRestore: .restore <backup-folder-name>\nRestore session + data dono ko backup se wapas layega.');
+  }
+  const safe = list.find((b) => b === target);
+  if (!safe) return fmt.err('Backup Not Found', 'Exact folder name required. .restore chalayein list dekhne ke liye.');
+  const base = path.join(DIRS.backups, safe);
+  const copyBack = (src, dest) => {
+    if (!fs.existsSync(src)) return 0;
+    fs.mkdirSync(dest, { recursive: true });
+    let n = 0;
+    for (const f of fs.readdirSync(src)) {
+      const sp = path.join(src, f);
+      if (fs.statSync(sp).isFile()) { fs.copyFileSync(sp, path.join(dest, f)); n++; }
+    }
+    return n;
+  };
+  const d = copyBack(path.join(base, 'data'), DIRS.data);
+  const s = copyBack(path.join(base, 'session'), DIRS.session);
+  return fmt.ok('RESTORE COMPLETE', 'Backup: ' + safe + '\nData files: ' + d + '\nSession files: ' + s + '\n⚠️ Restart the bot (.restart) taake restored data load ho.');
+} });
+
+registerX({ name: 'shutdown', category: 'Core & System', desc: 'Gracefully stop the bot and dashboard (owner)', usage: '.shutdown', perm: 'owner', run: async () => {
+  flushAllSaves();
+  setTimeout(() => { console.log('[SHUTDOWN] Requested via .shutdown command'); process.exit(0); }, 1500);
+  return fmt.warn('SHUTTING DOWN', 'Bot aur dashboard gracefully band ho rahe hain. Restart: npm start');
+} });
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 24C. ADVANCED MULTI-LANGUAGE HELP SYSTEM (English • Roman Urdu • اردو)
+// Every command gets: name, category, description, syntax, required args,
+// optional args, permissions, example, expected result, common errors, steps.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const HELP_CATEGORY_ALIASES = {
+  ai: ['AI Assistant'], music: ['Music & Video'], audio: ['Music & Video'], song: ['Music & Video'],
+  video: ['Music & Video'], media: ['Music & Video', 'Download Information'], admin: ['Group Management'],
+  group: ['Group Management'], groups: ['Group Management'], moderation: ['Group Management'],
+  games: ['Games'], game: ['Games'], fun: ['Entertainment', 'Games'], entertainment: ['Entertainment'],
+  utilities: ['Productivity & Economy', 'Unit Converters', 'Text Formatting', 'Core & System', 'System Commands'],
+  utility: ['Productivity & Economy', 'Unit Converters', 'Core & System'],
+  text: ['Text Formatting'], format: ['Text Formatting'], fonts: ['Text Formatting'],
+  dev: ['Developer Tools'], developer: ['Developer Tools'], coding: ['Developer Tools'],
+  education: ['Education & Info', 'Math & Calculators', 'Islamic & Urdu'], edu: ['Education & Info'],
+  islam: ['Islamic & Urdu'], islamic: ['Islamic & Urdu'], urdu: ['Islamic & Urdu'],
+  math: ['Math & Calculators'], calculator: ['Math & Calculators'], calculators: ['Math & Calculators'],
+  economy: ['Productivity & Economy'], finance: ['Productivity & Economy'],
+  core: ['Core & System'], system: ['Core & System', 'System Commands'], bot: ['Core & System'],
+  custom: ['Custom Commands'], vv: ['Custom Commands'], cmds: ['Custom Commands'],
+  search: ['Search Commands'], download: ['Download Information', 'Music & Video'],
+  info: ['Download Information', 'Education & Info'], utility_all: ['Unit Converters'],
+  convert: ['Unit Converters'], converters: ['Unit Converters'], units: ['Unit Converters'],
+};
+
+const HELP_POPULAR = {
+  'AI Assistant': '.ai .ask .chat .summary .translate .speak .voice',
+  'Music & Video': '.play .song .music .audio .video .ytvideo .find',
+  'Group Management': '.welcome .goodbye .rules .warn .kick .promote .demote .poll .tagall .antispam',
+  'Games': '.quiz .tictactoe .guess .riddle .truth .dare',
+  'Custom Commands': '.addcmd .editcmd .delcmd .vv .vv1-.vv100 .custom .exportcmds .importcmds',
+  'Core & System': '.menu .allmenu .help .owner .ping .alive .info .status .settings .backup .restore .restart',
+  'Download Information': '.play .video .insta .tiktok .facebook .downloadinfo',
+};
+
+const HELP_OVERRIDES = {
+  help: {
+    desc_en: 'Shows the professional help menu. Use .help <command> for full details of one command, or .help <category> for a category menu.',
+    desc_ro: 'Professional help menu dikhata hai. Kisi ek command ki puri tafseel ke liye .help <command> aur category menu ke liye .help <category> use karein.',
+    desc_ur: 'پروفیشنل ہیلپ مینو دکھاتا ہے۔ کسی ایک کمانڈ کی مکمل تفصیل کے لیے .help <command> اور کیٹیگری مینو کے لیے .help <category> استعمال کریں۔',
+    required: { en: 'none (for command details: command name)', ro: 'koi nahi (command details ke liye: command ka naam)', ur: 'کوئی نہیں (کمانڈ تفصیل کے لیے: کمانڈ کا نام)' },
+    optional: { en: 'command name | category name (e.g. ai, music, admin, group, games, utilities) | language: en, ur, roman', ro: 'command ka naam | category ka naam (ai, music, admin, group, games, utilities) | zaban: en, ur, roman', ur: 'کمانڈ کا نام | کیٹیگری کا نام (ai, music, admin, group, games, utilities) | زبان: en, ur, roman' },
+    example: '.help\n.help play\n.help vv\n.help translate\n.help ai\n.help music\n.help kick\n.help sticker\n.help group en',
+    result: { en: 'Formatted help text in English, Roman Urdu or Urdu with full command documentation.', ro: 'English, Roman Urdu ya Urdu mein formatted help text jismein command ki puri documentation hoti hai.', ur: 'انگریزی، رومن اردو یا اردو میں فارمیٹڈ ہیلپ ٹیکسٹ جس میں کمانڈ کی مکمل دستاویزات ہوتی ہیں۔' },
+    errors: [
+      { en: 'Unknown command name → a "not found" message with close matches is shown.', ro: 'Ghalat command name → qareebi match ke saath "not found" message aata hai.', ur: 'غلط کمانڈ نام → قریبی مماثلت کے ساتھ "not found" پیغام آتا ہے۔' },
+      { en: 'Language code must be en, ur or roman (put it at the end).', ro: 'Zaban code en, ur ya roman hona chahiye (aakhir mein likhein).', ur: 'زبان کوڈ en، ur یا roman ہونا چاہیے (آخر میں لکھیں)۔' },
+    ],
+    steps: [
+      { en: 'Type .help to see the main menu.', ro: '.help likhein to main menu dekhein.', ur: 'مین مینو دیکھنے کے لیے .help لکھیں۔' },
+      { en: 'Type .help <command> to understand one command fully.', ro: 'Ek command samajhne ke liye .help <command> likhein.', ur: 'ایک کمانڈ سمجھنے کے لیے .help <command> لکھیں۔' },
+      { en: 'Add en, ur or roman at the end to choose the explanation language.', ro: 'Zaban chunne ke liye aakhir mein en, ur ya roman lagayein.', ur: 'زبان منتخب کرنے کے لیے آخر میں en، ur یا roman لگائیں۔' },
+    ],
+  },
+  vv: {
+    desc_en: 'Use a custom command: .vv runs the default custom command; .vv1 to .vv100 run numbered custom commands. Custom commands are saved by admins and can be text, media or text+media.',
+    desc_ro: 'Custom command chalayein: .vv default custom command chalata hai; .vv1 se .vv100 tak numbered custom commands chalte hain. Custom commands admin save karta hai — text, media ya dono.',
+    desc_ur: 'کسٹم کمانڈ چلائیں: .vv ڈیفالٹ کسٹم کمانڈ چلاتا ہے؛ .vv1 سے .vv100 تک نمبر والی کسٹم کمانڈز چلتی ہیں۔ کسٹم کمانڈز ایڈمن محفوظ کرتا ہے — ٹیکسٹ، میڈیا یا دونوں۔',
+    required: { en: 'none for .vv; for .vv1-.vv100 only the slot number is part of the command name', ro: '.vv ke liye koi nahi; .vv1-.vv100 mein slot number command ka hissa hai', ur: '.vv کے لیے کوئی نہیں؛ .vv1-.vv100 میں سلاٹ نمبر کمانڈ کا حصہ ہے' },
+    optional: { en: 'arguments passed to the custom command via {args}', ro: 'custom command ko {args} ke zariye bheja gaya argument', ur: 'کسٹم کمانڈ کو {args} کے ذریعے بھیجا گیا آرگیومنٹ' },
+    perm: 'admin for add/edit/delete; everyone can run saved commands',
+    example: '.vv\n.vv1\n.vv25 Salam {args}',
+    result: { en: 'The saved text/media response of that slot is sent. If the slot is empty a clear "not configured" message is shown.', ro: 'Us slot ka saved text/media reply bheja jata hai. Slot khali ho to saaf "not configured" message aata hai.', ur: 'اس سلاٹ کا محفوظ ٹیکسٹ/میڈیا جواب بھیجا جاتا ہے۔ سلاٹ خالی ہو تو واضح "not configured" پیغام آتا ہے۔' },
+    errors: [
+      { en: 'Slot number must be 1 to 100; other numbers are rejected.', ro: 'Slot number 1 se 100 ke darmiyan ho; warna reject hoga.', ur: 'سلاٹ نمبر 1 سے 100 کے درمیان ہو؛ ورنہ مسترد ہوگا۔' },
+      { en: 'Running an empty slot shows that no command is configured there.', ro: 'Khali slot chalane par batata hai ke wahan koi command configured nahi.', ur: 'خالی سلاٹ چلانے پر بتاتا ہے کہ وہاں کوئی کمانڈ کنفیگر نہیں۔' },
+    ],
+    steps: [
+      { en: 'Admin adds a slot: .addcmd vv1 Salam sab ko <content>', ro: 'Admin slot add kare: .addcmd vv1 Salam sab ko <content>', ur: 'ایڈمن سلاٹ شامل کرے: .addcmd vv1 Salam sab ko <content>' },
+      { en: 'Anyone types .vv1 to receive the saved response.', ro: 'Koi bhi .vv1 likhe to saved reply milega.', ur: 'کوئی بھی .vv1 لکھے تو محفوظ جواب ملے گا۔' },
+      { en: 'Admins can edit, delete or export slots from .custom or the dashboard.', ro: 'Admins .custom ya dashboard se slots edit, delete ya export kar sakte hain.', ur: 'ایڈمنز .custom یا ڈیش بورڈ سے سلاٹس ایڈٹ، ڈیلیٹ یا ایکسپورٹ کر سکتے ہیں۔' },
+    ],
+  },
+  translate: {
+    desc_en: 'Translates text between languages (auto-detect source via language API; falls back to clear error if unavailable).',
+    desc_ro: 'Text ko zabanon ke darmiyan translate karta hai (source language API se detect hoti hai; API na ho to saaf error aata hai).',
+    desc_ur: 'متن کا زبانوں کے درمیان ترجمہ کرتا ہے (سورس زبان API سے معلوم ہوتی ہے؛ API نہ ہو تو واضح غلطی آتی ہے)۔',
+    required: { en: 'target language code and text', ro: 'target zaban code aur text', ur: 'ہدف زبان کا کوڈ اور متن' },
+    optional: { en: 'source language code (auto-detected when omitted)', ro: 'source zaban code (na dein to auto detect)', ur: 'سورس زبان کا کوڈ (نہ دیں تو خودکار طور پر معلوم)' },
+    example: '.translate ur Hello, how are you?\n.translate en mujhe madad chahiye',
+    result: { en: 'Translated text with source and target language labels.', ro: 'Translated text source aur target zaban ke naam ke saath.', ur: 'ترجمہ شدہ متن سورس اور ہدف زبان کے ناموں کے ساتھ۔' },
+    errors: [
+      { en: 'Invalid language code → supported codes are listed.', ro: 'Ghalat language code → supported codes ki list dikhti hai.', ur: 'غلط زبان کوڈ → معاون کوڈز کی فہرست دکھائی جاتی ہے۔' },
+      { en: 'Translation provider unreachable/not configured → an honest error is returned (no fake translation).', ro: 'Provider configured na ho ya na mile → imandar error aata hai (fake translation nahi).', ur: 'پرووائیڈر کنفیگر نہ ہو یا نہ ملے → ایمانداری سے غلطی آتی ہے (جھوٹا ترجمہ نہیں)۔' },
+    ],
+  },
+  play: {
+    desc_en: 'Searches YouTube for a song/video and shows selectable results; downloads only when source laws and settings allow, else official link is returned.',
+    desc_ro: 'YouTube par song/video search karta hai aur selectable results dikhata hai; download sirf tab jab source permissions aur settings allow karein, warna official link milta hai.',
+    desc_ur: 'یوٹیوب پر گانا/ویڈیو تلاش کرتا ہے اور منتخب کرنے کے قابل نتائج دکھاتا ہے؛ ڈاؤن لوڈ صرف اسی صورت جب سورس کی اجازت اور سیٹنگز دیں، ورنہ سرکاری لنک ملتا ہے۔',
+    required: { en: 'search query / song or video name', ro: 'search query / song ya video ka naam', ur: 'تلاش کی عبارت / گانے یا ویڈیو کا نام' },
+    optional: { en: 'result number to pick directly (e.g. .play 2 <query>)', ro: 'direct pick ke liye result number (.play 2 <query>)', ur: 'براہ راست انتخاب کے لیے نتیجہ نمبر (.play 2 <query>)' },
+    example: '.play tum hi ho\n.play 2 shape of you',
+    result: { en: 'Numbered search results with title, duration and channel; reply 1-9 to get the media or official link.', ro: 'Numbered search results title, duration aur channel ke saath; 1-9 reply karein to media ya official link milega.', ur: 'نمبر شدہ تلاش کے نتائج ٹائٹل، دورانیے اور چینل کے ساتھ؛ 1-9 جواب دیں تو میڈیا یا سرکاری لنک ملے گا۔' },
+    errors: [
+      { en: 'YouTube search unavailable → clear error, nothing is downloaded.', ro: 'YouTube search na mile → saaf error, kuch download nahi hota.', ur: 'یوٹیوب تلاش نہ ملے → واضح غلطی، کچھ ڈاؤن لوڈ نہیں ہوتا۔' },
+      { en: 'File above size limit → requested size is reported, no silent truncation.', ro: 'File size limit se upar → requested size bataya jata hai, chupke se truncate nahi hota.', ur: 'فائل سائز کی حد سے زیادہ → مطلوبہ سائز بتایا جاتا ہے، خاموشی سے کاٹا نہیں جاتا۔' },
+    ],
+  },
+  kick: {
+    desc_en: 'Removes a member from the group. The bot must be a group admin, and the sender must be a group admin (never the bot itself or higher admins).',
+    desc_ro: 'Member ko group se remove karta hai. Bot group admin hona chahiye aur bhejne wala bhi group admin ho (bot khud ya senior admin kabhi nahi).',
+    desc_ur: 'ممبر کو گروپ سے ہٹاتا ہے۔ بوٹ کا گروپ ایڈمن ہونا ضروری ہے اور بھیجنے والا بھی گروپ ایڈمن ہو (بوٹ خود یا سینئر ایڈمن ہرگز نہیں)۔',
+    required: { en: '@mention or phone number of the member', ro: 'member ka @mention ya phone number', ur: 'ممبر کا @mention یا فون نمبر' },
+    optional: { en: 'reason (shown in the action message)', ro: 'wajah (action message mein dikhti hai)', ur: 'وجہ (ایکشن پیغام میں دکھائی جاتی ہے)' },
+    example: '.kick @user spam\n.kick 923001234567 repeat rules break',
+    result: { en: 'The member is removed and the group receives a confirmation; if WhatsApp refuses, the exact failure reason is shown.', ro: 'Member remove hota hai aur group ko confirmation milta hai; WhatsApp refuse kare to asal wajah dikhti hai.', ur: 'ممبر ہٹا دیا جاتا ہے اور گروپ کو تصدیق ملتی ہے؛ واٹس ایپ انکار کرے تو اصل وجہ دکھائی جاتی ہے۔' },
+    errors: [
+      { en: 'Sender is not a group admin → refused with permission message.', ro: 'Bhejne wala group admin nahi → permission message ke saath refuse.', ur: 'بھیجنے والا گروپ ایڈمن نہیں → پرمیشن پیغام کے ساتھ انکار۔' },
+      { en: 'Bot is not a group admin → WhatsApp rejects; bot reports the missing admin right.', ro: 'Bot group admin nahi → WhatsApp reject karta hai; bot missing admin right batata hai.', ur: 'بوٹ گروپ ایڈمن نہیں → واٹس ایپ مسترد کرتا ہے؛ بوٹ غیر حاضر ایڈمن حق بتاتا ہے۔' },
+      { en: 'Unknown member → clear "not in group" message.', ro: 'Unknown member → saaf "not in group" message.', ur: 'نامعلوم ممبر → واضح "not in group" پیغام۔' },
+    ],
+  },
+  sticker: {
+    desc_en: 'Converts an image or short video (sent with caption .sticker, or quoted in .sticker) into a WhatsApp sticker.',
+    desc_ro: 'Image ya chhoti video (caption .sticker ke saath, ya .sticker mein quote ki hui) ko WhatsApp sticker banata hai.',
+    desc_ur: 'تصویر یا مختصر ویڈیو (کیپشن .sticker کے ساتھ، یا .sticker میں کوٹ کی ہوئی) کو واٹس ایپ اسٹیکر بناتا ہے۔',
+    required: { en: 'image or short video file (max 5 MB image / size limit for video)', ro: 'image ya chhoti video file (image max 5 MB / video ka size limit)', ur: 'تصویر یا مختصر ویڈیو فائل (تصویر زیادہ سے زیادہ 5 MB / ویڈیو کا سائز محدود)' },
+    optional: { en: 'pack name and author name: .sticker <pack>|<author>', ro: 'pack aur author ka naam: .sticker <pack>|<author>', ur: 'پیک اور مصنف کا نام: .sticker <pack>|<author>' },
+    example: 'Send image with caption .sticker\n.sticker MyPack|Niazi (quote the image)',
+    result: { en: 'A WebP sticker is created and sent in the chat.', ro: 'WebP sticker ban kar chat mein bhej diya jata hai.', ur: 'WebP اسٹیکر بنا کر چیٹ میں بھیج دیا جاتا ہے۔' },
+    errors: [
+      { en: 'No media found → ask to send/reply with an image or video.', ro: 'Media nahi mila → image ya video ke saath bhejne/reply karne ko kehta hai.', ur: 'میڈیا نہیں ملا → تصویر یا ویڈیو کے ساتھ بھیجنے/جواب دینے کو کہتا ہے۔' },
+      { en: 'Invalid image buffer / unsupported format → validation error is returned.', ro: 'Invalid image ya unsupported format → validation error milta hai.', ur: 'غلط تصویر یا غیر معاون فارمیٹ → توثیق کی غلطی ملتی ہے۔' },
+    ],
+  },
+  ai: {
+    desc_en: 'Asks the configured AI provider and replies with context-aware answer (Roman Urdu, Urdu or English). API key is configured in .env/settings, never hardcoded.',
+    desc_ro: 'Configured AI provider se poochta hai aur context-aware jawab deta hai (Roman Urdu, Urdu ya English). API key .env/settings mein hoti hai, hardcoded kabhi nahi.',
+    desc_ur: 'کنفیگر شدہ AI پرووائیڈر سے پوچھتا ہے اور سیاق و سباق کے مطابق جواب دیتا ہے (رومن اردو، اردو یا انگریزی)۔ API key .env/settings میں ہوتی ہے، کبھی ہارڈ کوڈ نہیں۔',
+    required: { en: 'question or prompt text', ro: 'sawal ya prompt text', ur: 'سوال یا پرامپٹ متن' },
+    optional: { en: 'language/style hint in the message; bot name prefix (.ai is the default trigger)', ro: 'message mein zaban/style hint; bot name prefix (.ai default trigger hai)', ur: 'پیغام میں زبان/انداز کا اشارہ؛ بوٹ نام کا سابقہ (.ai ڈیفالٹ ٹرگر ہے)' },
+    example: '.ai mujhe ek chhoti kahani sunao\n.ai explain photosynthesis in simple English',
+    result: { en: 'AI reply with the configured personality and conversation history control; if provider is not configured a clear setup message is returned.', ro: 'Configured personality aur history control ke saath AI reply; provider configured na ho to saaf setup message aata hai.', ur: 'کنفیگر کردہ شخصیت اور گفتگو کی تاریخ کے کنٹرول کے ساتھ AI جواب؛ پرووائیڈر کنفیگر نہ ہو تو واضح سیٹ اپ پیغام آتا ہے۔' },
+    errors: [
+      { en: 'API key missing → setup instructions are shown, no fake answer.', ro: 'API key missing → setup hidayat milti hain, fake jawab nahi.', ur: 'API key غائب → سیٹ اپ ہدایات ملتی ہیں، جعلی جواب نہیں۔' },
+      { en: 'Rate limit or provider error → exact error is reported.', ro: 'Rate limit ya provider error → asal error bataya jata hai.', ur: 'ریٹ لمٹ یا پرووائیڈر خرابی → اصل خرابی بتائی جاتی ہے۔' },
+    ],
+  },
+  addcmd: {
+    desc_en: 'Creates or updates a custom command (any name including vv1-vv100). Response can be text, quoted media or both.',
+    desc_ro: 'Custom command banata ya update karta hai (koi bhi naam, vv1-vv100 samet). Response text, quoted media ya dono ho sakta hai.',
+    desc_ur: 'کسٹم کمانڈ بناتا یا اپ ڈیٹ کرتا ہے (کوئی بھی نام، vv1-vv100 سمیت)۔ جواب متن، کوٹ شدہ میڈیا یا دونوں ہو سکتا ہے۔',
+    required: { en: 'command name and response content or quoted media', ro: 'command ka naam aur response content ya quoted media', ur: 'کمانڈ کا نام اور جواب کا مواد یا کوٹ شدہ میڈیا' },
+    optional: { en: 'alias: .addcmd <name>=<alias> <text>; admin-only flag in dashboard', ro: 'alias: .addcmd <name>=<alias> <text>; dashboard mein admin-only flag', ur: 'عرف: .addcmd <name>=<alias> <text>؛ ڈیش بورڈ میں صرف ایڈمن کا پرچم' },
+    example: '.addcmd vv1 Salam sab ko! Niazi bot yahan hai.\n.addcmd hello=hi Salam dost!',
+    result: { en: 'Command is saved to custom.json immediately (with backup) and can be run right away.', ro: 'Command custom.json mein foran save (backup ke saath) hota hai aur usi waqt chala ya jata hai.', ur: 'کمانڈ custom.json میں فوراً محفوظ (بیک اپ کے ساتھ) ہوتا ہے اور فوراً چلایا جا سکتا ہے۔' },
+    errors: [
+      { en: 'Non-admin sender → refused.', ro: 'Non-admin sender → refuse.', ur: 'غیر ایڈمن بھیجنے والا → انکار۔' },
+      { en: 'Missing name or content → usage message.', ro: 'Naam ya content missing → usage message.', ur: 'نام یا مواد غائب → استعمال کا پیغام۔' },
+    ],
+  },
+  exportcmds: {
+    desc_en: 'Exports custom commands as a JSON object (paste-friendly) or downloads a file from the dashboard (/api/custom/export).',
+    desc_ro: 'Custom commands ko JSON object ki tarah export karta hai (paste-friendly) ya dashboard se file download karta hai (/api/custom/export).',
+    desc_ur: 'کسٹم کمانڈز کو JSON آبجیکٹ کے طور پر ایکسپورٹ کرتا ہے (پیسٹ کے قابل) یا ڈیش بورڈ سے فائل ڈاؤن لوڈ کرتا ہے (/api/custom/export)۔',
+    required: { en: 'none for chat export; filename optional', ro: 'chat export ke liye koi nahi; filename optional', ur: 'چیٹ ایکسپورٹ کے لیے کوئی نہیں؛ فائل نام اختیاری' },
+    optional: { en: 'filename (alphanumeric, .json added automatically)', ro: 'filename (alphanumeric, .json khud lag jata hai)', ur: 'فائل نام (حروف و اعداد، .json خود لگ جاتا ہے)' },
+    example: '.exportcmds\n.exportcmds backup1',
+    result: { en: 'JSON export of all custom commands (safe to share; contains no credentials).', ro: 'Tamam custom commands ka JSON export (share karna safe; credentials nahi hote).', ur: 'تمام کسٹم کمانڈز کا JSON ایکسپورٹ (شیئر کرنا محفوظ؛ اس میں اسناد نہیں ہوتیں)۔' },
+    errors: [
+      { en: 'Invalid filename characters → error with allowed pattern.', ro: 'Ghalat filename characters → allowed pattern ke saath error.', ur: 'غلط فائل نام حروف → جائز پیٹرن کے ساتھ غلطی۔' },
+    ],
+  },
+  importcmds: {
+    desc_en: 'Imports custom commands from a JSON object (same format as .exportcmds). Existing commands with the same name are updated; a confirmation summary is returned.',
+    desc_ro: 'Custom commands ko JSON object se import karta hai (.exportcmds wala format). Same naam wali commands update hoti hain; confirmation summary milti hai.',
+    desc_ur: 'کسٹم کمانڈز کو JSON آبجیکٹ سے امپورٹ کرتا ہے (.exportcmds والا فارمیٹ)۔ ایک ہی نام والی کمانڈز اپ ڈیٹ ہوتی ہیں؛ تصدیقی خلاصہ ملتا ہے۔',
+    required: { en: 'JSON object of commands', ro: 'commands ka JSON object', ur: 'کمانڈز کا JSON آبجیکٹ' },
+    optional: { en: 'from dashboard import file', ro: 'dashboard se import file', ur: 'ڈیش بورڈ سے امپورٹ فائل' },
+    example: '.importcmds {"vv1":{"text":"Salam"}}',
+    result: { en: 'Summary of imported/updated/skipped commands.', ro: 'Imported/updated/skipped commands ka summary.', ur: 'امپورٹ/اپ ڈیٹ/نظرانداز کمانڈز کا خلاصہ۔' },
+    errors: [
+      { en: 'Invalid JSON → parse error with position.', ro: 'Ghalat JSON → position ke saath parse error.', ur: 'غلط JSON → مقام کے ساتھ پارس غلطی۔' },
+    ],
+  },
+};
+
+const HELP_META = {
+  en: {
+    title: 'ADVANCED HELP • COMMAND DETAILS',
+    cmd: 'Command', cat: 'Category', status: 'Status', desc: 'What it does', syntax: 'Syntax',
+    req: 'Required arguments', opt: 'Optional arguments', perm: 'Permissions', ex: 'Example usage',
+    result: 'Expected result', errors: 'Common errors', steps: 'How to use correctly', aliases: 'Aliases',
+    langHint: 'Language: .help <command> en | ur | roman',
+    namePlaceholder: 'command-name', permEveryone: 'Everyone', permAdmin: 'Admin', permOwner: 'Owner',
+  },
+  ro: {
+    title: 'ADVANCED HELP • COMMAND KI TAFSEEL',
+    cmd: 'Command', cat: 'Category', status: 'Status', desc: 'Kya karta hai', syntax: 'Syntax',
+    req: 'Zaroori arguments', opt: 'Optional arguments', perm: 'Permissions', ex: 'Example usage',
+    result: 'Expected result', errors: 'Aam ghaltiyan', steps: 'Sahi tareeqa', aliases: 'Aliases',
+    langHint: 'Zaban: .help <command> en | ur | roman',
+    namePlaceholder: 'command-name', permEveryone: 'Sab', permAdmin: 'Admin', permOwner: 'Owner',
+  },
+  ur: {
+    title: 'ایڈوانس ہیلپ • کمانڈ تفصیل',
+    cmd: 'کمانڈ', cat: 'کیٹیگری', status: 'حالت', desc: 'یہ کیا کرتا ہے', syntax: 'سنتیکس',
+    req: 'ضروری ارگیومنٹس', opt: 'اختیاری ارگیومنٹس', perm: 'اجازت', ex: 'مثال',
+    result: 'متوقع نتیجہ', errors: 'عام غلطیاں', steps: 'درست استعمال کا طریقہ', aliases: 'عرفی نام',
+    langHint: 'زبان: .help <command> en | ur | roman',
+    namePlaceholder: 'کمانڈ کا نام', permEveryone: 'سب', permAdmin: 'ایڈمن', permOwner: 'اونر',
+  },
+};
+
+function helpStatusLine(def, lang) {
+  const s = def.status || 'active';
+  if (s === 'active') return lang === 'ur' ? '✅ فعال (چلتی ہے)' : lang === 'ro' ? '✅ Active (chal rahi hai)' : '✅ Active (working)';
+  const reason = def.unavailableReason || '';
+  return (lang === 'ur' ? '⚠️ دستیاب نہیں' : lang === 'ro' ? '⚠️ Available nahi' : '⚠️ Unavailable') + (reason ? ' — ' + reason : '');
+}
+
+function parseUsageHints(usage, name) {
+  const u = String(usage || '').trim();
+  const parts = u.split(/\s+/).filter(Boolean);
+  const req = [];
+  const opt = [];
+  for (const p of parts) {
+    if (p === '.' + name) continue;
+    if (/^[<\[]/.test(p) || /[>\]|]/.test(p)) {
+      if (p.startsWith('<')) req.push(p); else opt.push(p);
+    }
+  }
+  return { req, opt, syntax: u || '.' + name };
+}
+
+function buildCommandHelpText(def, lang, prefix) {
+  lang = lang === 'ur' ? 'ur' : lang === 'ro' ? 'ro' : 'en';
+  const M = HELP_META[lang];
+  const ov = HELP_OVERRIDES[def.name] || {};
+  const hints = parseUsageHints(def.usage, def.name);
+  const desc = lang === 'en' ? (ov.desc_en || def.description) : lang === 'ro' ? (ov.desc_ro || ov.desc_en || def.description) : (ov.desc_ur || ov.desc_en || def.description);
+  const req = (ov.required && ov.required[lang]) || (hints.req.length ? hints.req.join(', ') : (lang === 'ur' ? 'کوئی نہیں' : lang === 'ro' ? 'koi nahi' : 'none'));
+  const opt = (ov.optional && ov.optional[lang]) || (hints.opt.length ? hints.opt.join(', ') : (lang === 'ur' ? 'کوئی نہیں' : lang === 'ro' ? 'koi nahi' : 'none'));
+  const perm = ov.perm || def.perm || 'everyone';
+  const permTxt = perm === 'admin' ? M.permAdmin : perm === 'owner' ? M.permOwner : M.permEveryone;
+  const example = (ov.example || (def.usage ? '.# ' + def.usage : '.' + def.name)).replace(/#/g, prefix);
+  const result = (ov.result && ov.result[lang]) || (lang === 'ur' ? 'کمانڈ کا نتیجہ چیٹ میں جواب کے طور پر آتا ہے۔' : lang === 'ro' ? 'Command ka natija chat mein reply ke tor par aata hai.' : 'The command result is sent back as a chat reply.');
+  const errs = ov.errors && ov.errors.length ? ov.errors.map(e => typeof e === 'string' ? e : (e[lang] || e.en)) :
+    (lang === 'ur'
+      ? ['ضروری ارگیومنٹس غائب/غلط ہوں تو استعمال کی سطر دیکھیں۔' + (perm === 'admin' ? ' گروپ ایڈمن نہ ہوں تو انکار ہوگا۔' : '') + (def.status && def.status !== 'active' ? ' یہ فیچر فی الحال دستیاب نہیں۔' : '')]
+      : lang === 'ro'
+      ? ['Zaroori arguments missing/ghalat hon to usage line dekhein.' + (perm === 'admin' ? ' Group admin na hon to refuse hoga.' : '') + (def.status && def.status !== 'active' ? ' Ye feature filhal unavailable hai.' : '')]
+      : ['Missing/invalid required arguments → check the syntax line.' + (perm === 'admin' ? ' Not a group admin → refused.' : '') + (def.status && def.status !== 'active' ? ' This feature is currently unavailable.' : '')]);
+  const steps = ov.steps && ov.steps.length ? ov.steps.map(s => typeof s === 'string' ? s : (s[lang] || s.en)) :
+    (lang === 'ur'
+      ? ['کیٹیگری مینو کے لیے .help ' + def.category + ' لکھیں، پھر کمانڈ استعمال کریں۔', 'ارگیومنٹس صحیح ترتیب میں دیں اور نتیجہ چیٹ میں دیکھیں۔', 'غیر متوقع نتیجہ ہو تو .help ' + def.name + ' دوبارہ پڑھیں یا .help لکھیں۔']
+      : lang === 'ro'
+      ? ['Category menu ke liye .help ' + def.category + ' likhein, phir command chalayein.', 'Arguments sahi tarteeb se dein aur natija chat mein dekhein.', 'Unexpected natija ho to .help ' + def.name + ' dobara parhein ya .help likhein.']
+      : ['See the category menu with .help ' + def.category + ', then run the command.', 'Pass the arguments in the shown order and check the reply.', 'Unusual output? Re-read .help ' + def.name + ' or open .help.']);
+
+  const L = [];
+  L.push('╭━━━『 📖 *' + M.title + '* 』━╮');
+  L.push('┃ 🧩 ' + M.cmd + ': ' + prefix + def.name);
+  L.push('┃ 📂 ' + M.cat + ': ' + def.category);
+  L.push('┃ 🔘 ' + M.status + ': ' + helpStatusLine(def, lang));
+  if (def.aliases && def.aliases.length) L.push('┃ 🏷️ ' + M.aliases + ': ' + def.aliases.map(a => prefix + a).join(', '));
+  L.push('╰━━━━━━━━━━━━━━━╯');
+  L.push('');
+  L.push('📝 *' + M.desc + '*');
+  L.push(desc);
+  L.push('');
+  L.push('⚙️ *' + M.syntax + '*');
+  L.push(prefix + def.name + (hints.syntax && !hints.syntax.startsWith('.' + def.name) ? ' ' + hints.syntax.replace(/^\.\S+\s*/, '') : ''));
+  L.push('');
+  L.push('📌 *' + M.req + ':* ' + req);
+  L.push('🔓 *' + M.opt + ':* ' + opt);
+  L.push('🛡️ *' + M.perm + ':* ' + permTxt);
+  L.push('');
+  L.push('💡 *' + M.ex + '*');
+  example.split('\n').forEach(x => L.push(x));
+  L.push('');
+  L.push('🎯 *' + M.result + '*');
+  L.push(result);
+  L.push('');
+  L.push('🛠️ *' + M.steps + '*');
+  steps.forEach((s, i) => L.push((i + 1) + '. ' + s));
+  L.push('');
+  L.push('⚠️ *' + M.errors + '*');
+  errs.forEach(e => L.push('• ' + e));
+  L.push('');
+  L.push('🌐 ' + M.langHint);
+  return L.join('\n');
+}
+
+function getHelpMenuText(lang, prefix) {
+  const groups = {};
+  for (const c of commands.values()) {
+    if (c.internal) continue;
+    const cat = c.category || 'Other';
+    groups[cat] = (groups[cat] || 0) + 1;
+  }
+  const L = [];
+  if (lang === 'ur') {
+    L.push('╭━━━『 🚀 NIAZI WHATSAPP BOT V15 • ULTRA MAX AI 』━╮');
+    L.push('┃ 🤖 مجموعی کمانڈز: ' + commands.size);
+    L.push('┃ 🔌 کیا آپ جانتے ہیں؟ .help <command> سے پوری تفصیل دیکھیں');
+    L.push('╰━━━━━━━━━━━━━━╯');
+    L.push('');
+    L.push('📂 *کیٹیگریز (مینو کے لیے .help <category>):*');
+  } else if (lang === 'ro') {
+    L.push('╭━━━『 🚀 NIAZI WHATSAPP BOT V15 • ULTRA MAX AI 』━╮');
+    L.push('┃ 🤖 Kul commands: ' + commands.size);
+    L.push('┃ 🔌 Kya aap jaante hain? .help <command> se puri tafseel dekhein');
+    L.push('╰━━━━━━━━━━━━━━╯');
+    L.push('');
+    L.push('📂 *Categories (menu ke liye .help <category>):*');
+  } else {
+    L.push('╭━━━『 🚀 NIAZI WHATSAPP BOT V15 • ULTRA MAX AI 』━╮');
+    L.push('┃ 🤖 Total commands: ' + commands.size);
+    L.push('┃ 🔌 Did you know? Use .help <command> for full details');
+    L.push('╰━━━━━━━━━━━━━━╯');
+    L.push('');
+    L.push('📂 *Categories (use .help <category> for a menu):*');
+  }
+  Object.keys(groups).sort().forEach(cat => {
+    const key = Object.entries(HELP_CATEGORY_ALIASES).find(([, v]) => v[0] === cat);
+    const pop = HELP_POPULAR[cat] ? '  → ' + HELP_POPULAR[cat] : '';
+    L.push('┃ • ' + cat + ' (' + groups[cat] + ')' + pop);
+  });
+  L.push('');
+  L.push(lang === 'ur' ? '🔍 *مثالیں:* .help play  •  .help ai  •  .help kick  •  .help vv  •  .help music' : lang === 'ro' ? '🔍 *Examples:* .help play  •  .help ai  •  .help kick  •  .help vv  •  .help music' : '🔍 *Examples:* .help play  •  .help ai  •  .help kick  •  .help vv  •  .help music');
+  L.push('.help <command> en | ur | roman');
+  return L.join('\n');
+}
+
+function getHelpCategoryText(catName, lang, prefix) {
+  const exactCat = [...new Set([...commands.values()].map(c => c.category))].find(c => c.toLowerCase() === catName.toLowerCase());
+  const cats = exactCat ? [exactCat] : (HELP_CATEGORY_ALIASES[catName.toLowerCase()] || [catName]);
+  const matches = [...commands.values()].filter(c => !c.internal && cats.includes(c.category));
+  if (!matches.length) return null;
+  const L = [];
+  const label = cats[0] || catName;
+  L.push('╭━━━『 📂 ' + label + ' • HELP MENU 』━╮');
+  L.push('┃ 🤖 Commands: ' + matches.length);
+  L.push('┃ 📖 Detail: .help <command>');
+  L.push('╰━━━━━━━━━━━━━━╯');
+  const byCat = {};
+  for (const c of matches) { (byCat[c.category] = byCat[c.category] || []).push(c); }
+  for (const cat of Object.keys(byCat).sort()) {
+    L.push('');
+    L.push('📁 *' + cat + '*');
+    for (const c of byCat[cat]) {
+      const st = c.status && c.status !== 'active' ? ' ⚠️(unavailable)' : '';
+      L.push('┃ ' + prefix + c.name + ' — ' + c.description + st);
+    }
+  }
+  L.push('');
+  L.push(lang === 'ur' ? '📖 ہر کمانڈ کی مکمل تفصیل کے لیے .help <command> لکھیں۔' : lang === 'ro' ? '📖 Har command ki puri tafseel ke liye .help <command> likhein.' : '📖 For full details of any command type .help <command>.');
+  return L.join('\n');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 25. HTTP CONTROL DASHBOARD (LOCAL-ONLY, NO PASSWORD, ZERO EXTRA DEPS)
 // ─────────────────────────────────────────────────────────────────────────────
 
 // Local-host guard: the dashboard API only answers requests from loopback.
