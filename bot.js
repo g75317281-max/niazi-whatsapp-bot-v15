@@ -4624,50 +4624,45 @@ async function api(url, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !url.includes('/auth/login')) {
-    showLogin();
-    throw new Error('Unauthorized');
-  }
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
 }
 
-function showLogin() {
-  document.getElementById('loginScreen').classList.remove('hidden');
-  document.getElementById('appShell').classList.add('hidden');
-  if (ovTimer) { clearInterval(ovTimer); ovTimer = null; }
-}
-
 function showApp() {
-  document.getElementById('loginScreen').classList.add('hidden');
   document.getElementById('appShell').classList.remove('hidden');
   refreshOverview();
   if (!ovTimer) ovTimer = setInterval(refreshOverview, 4000);
 }
 
-document.getElementById('loginForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const errEl = document.getElementById('loginErr');
-  errEl.classList.add('hidden');
+async function loadBackups() {
+  const el = document.getElementById('backupList');
+  if (!el) return;
   try {
-    await api('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({
-        username: document.getElementById('loginUser').value.trim(),
-        password: document.getElementById('loginPass').value,
-      }),
-    });
-    showApp();
-  } catch (err) {
-    errEl.textContent = err.message;
-    errEl.classList.remove('hidden');
-  }
-});
+    const d = await api('/api/backups');
+    el.innerHTML = (d.items || []).length
+      ? d.items.map((b) => '<div class="media-item"><div style="flex:1"><strong>' + escapeHtml(b.name) + '</strong><div style="font-size:12px;color:var(--muted)">' + escapeHtml(b.createdAt || '') + ' • ' + b.files + ' files</div></div><span class="tag tag-ok">Snapshot</span></div>').join('')
+      : '<div style="color:var(--muted);font-size:13px">No backups yet. Click “Create Backup” to snapshot settings, database, custom commands and the WhatsApp session.</div>';
+  } catch (e) { el.textContent = e.message; }
+}
 
-document.getElementById('btnDashLogout').addEventListener('click', async () => {
-  await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
-  showLogin();
-});
+async function loadSystem() {
+  const el = document.getElementById('systemBody');
+  if (!el) return;
+  try {
+    const s = await api('/api/system');
+    const rows = [
+      ['Bot', s.appName + ' • ' + s.version],
+      ['Node.js', s.nodeVersion], ['Platform', s.platform + '/' + s.arch], ['PID', String(s.pid)],
+      ['Uptime', s.uptime], ['Memory (RSS)', s.ram], ['Command prefix', s.prefix],
+      ['Mode', s.mode], ['Owner numbers', s.ownerCount + ' configured'],
+      ['Dashboard', s.dashboard.host + ':' + s.dashboard.port + ' (local-only, no password)'],
+      ['ffmpeg', s.tools.ffmpeg ? 'Available' : 'Not found'], ['yt-dlp', s.tools.ytdlp ? 'Available' : 'Not found'],
+      ['AI key', s.aiLive ? 'Configured (' + s.aiModel + ')' : 'Not configured — offline fallback active'],
+      ['WA session folder', s.sessionExists ? 'Present (kept out of Git)' : 'Not created yet'],
+    ];
+    el.innerHTML = rows.map(([k, v]) => '<tr><td style="color:var(--muted)">' + escapeHtml(k) + '</td><td>' + escapeHtml(v) + '</td></tr>').join('');
+  } catch (e) { el.textContent = e.message; }
+}
 
 document.querySelectorAll('.nav-btn[data-tab]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -4682,6 +4677,8 @@ document.querySelectorAll('.nav-btn[data-tab]').forEach((btn) => {
     if (tab === 'ai') loadAiSettings();
     if (tab === 'groups' || tab === 'settings') loadSettings();
     if (tab === 'logs') loadLogs();
+    if (tab === 'backup') loadBackups();
+    if (tab === 'system') loadSystem();
   });
 });
 
@@ -4919,10 +4916,8 @@ async function saveSettings() {
         ownerNumbers: document.getElementById('setOwners').value.split(',').map((x) => x.replace(/[^\d]/g, '')).filter(Boolean),
         timezone: document.getElementById('setTz').value.trim(),
         media: { authorizedDownload: document.getElementById('setMediaAuth').value === 'true' },
-        newDashboardPassword: document.getElementById('setNewPass').value,
       }),
     });
-    document.getElementById('setNewPass').value = '';
     toast('Settings saved');
   } catch (e) { toast(e.message, false); }
 }
@@ -4979,10 +4974,7 @@ async function clearLogs() {
 }
 
 (async () => {
-  try {
-    const s = await fetch('/api/auth/status', { credentials: 'same-origin' }).then((r) => r.json());
-    if (s.authenticated) showApp(); else showLogin();
-  } catch { showLogin(); }
+  showApp();
 })();
 </script>
 </body>
@@ -4999,7 +4991,13 @@ function createDashboardServer() {
     const ip = req.socket?.remoteAddress || 'local';
 
     try {
-      // Serve single-page dashboard HTML
+      // Loopback-only guard (defense in depth on top of the 127.0.0.1 bind)
+      if (!isLoopbackRequest(req)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
+        return res.end('NIAZI dashboard is restricted to the local machine (127.0.0.1).');
+      }
+
+      // Serve single-page dashboard HTML — opens directly, no login portal
       if (method === 'GET' && pathname === '/') {
         const html = getDashboardHtml();
         res.writeHead(200, {
@@ -5011,46 +5009,7 @@ function createDashboardServer() {
         return res.end(html);
       }
 
-      // Public auth status
-      if (method === 'GET' && pathname === '/api/auth/status') {
-        const sess = getAuthenticatedSession(req);
-        return sendJson(res, 200, { authenticated: Boolean(sess), user: sess?.user || null });
-      }
-
-      // Public login
-      if (method === 'POST' && pathname === '/api/auth/login') {
-        if (!checkLoginRateLimit(ip)) {
-          return sendJson(res, 429, { error: 'Too many login attempts. Try again in 15 minutes.' });
-        }
-        const body = await readJsonBody(req);
-        const userOk = String(body.username || '') === settings.dashboard.username;
-        const passOk = verifyPassword(body.password || '', settings.dashboard.passwordHash);
-        if (!userOk || !passOk) {
-          recordFailedLogin(ip);
-          return sendJson(res, 401, { error: 'Invalid username or password' });
-        }
-        const token = crypto.randomBytes(32).toString('hex');
-        dashboardSessions.set(token, { user: settings.dashboard.username, createdAt: Date.now(), expiresAt: Date.now() + 24 * 3600 * 1000 });
-        return sendJson(res, 200, { ok: true, user: settings.dashboard.username }, {
-          'Set-Cookie': `niazi_sid=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,
-        });
-      }
-
-      // Public logout
-      if (method === 'POST' && pathname === '/api/auth/logout') {
-        const sess = getAuthenticatedSession(req);
-        if (sess) dashboardSessions.delete(sess.token);
-        return sendJson(res, 200, { ok: true }, {
-          'Set-Cookie': 'niazi_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
-        });
-      }
-
-      // Protected health endpoint for authenticated dashboard
-      const sess = getAuthenticatedSession(req);
-      if (!sess) {
-        return sendJson(res, 401, { error: 'Authentication required' });
-      }
-
+      // Local-only mode: no login, no password, no session cookies (loopback guard above).
       // Basic CSRF mitigation on state-changing API routes
       if (['POST', 'PUT', 'DELETE'].includes(method) && req.headers['x-requested-with'] !== 'niazi-ui' && !req.headers['x-auth-token']) {
         return sendJson(res, 403, { error: 'Missing required CSRF header (X-Requested-With: niazi-ui)' });
@@ -5090,6 +5049,51 @@ function createDashboardServer() {
             lastError: waState.lastError,
           },
         });
+      }
+
+      // System information
+      if (method === 'GET' && pathname === '/api/system') {
+        return sendJson(res, 200, {
+          appName: APP_NAME,
+          version: APP_VERSION,
+          nodeVersion: process.version,
+          platform: os.platform(),
+          arch: os.arch(),
+          pid: process.pid,
+          uptime: fmt.uptime(),
+          ram: fmt.bytes(process.memoryUsage().rss),
+          prefix: settings.prefix,
+          mode: settings.mode,
+          ownerCount: (settings.ownerNumbers || []).length,
+          dashboard: { host: settings.dashboard.host, port: settings.dashboard.port },
+          tools: envTools,
+          aiLive: Boolean(getEffectiveAiKey()),
+          aiModel: settings.ai.model,
+          sessionExists: fs.existsSync(DIRS.session),
+          commandCount: commands.size,
+          categoryCount: categories.size,
+        });
+      }
+
+      // Backup snapshots list
+      if (method === 'GET' && pathname === '/api/backups') {
+        let items = [];
+        try {
+          items = fs.readdirSync(DIRS.backups, { withFileTypes: true })
+            .filter((d) => d.isDirectory() && d.name.startsWith('backup-'))
+            .map((d) => {
+              const dir = path.join(DIRS.backups, d.name);
+              const manifest = readJsonSafe(path.join(dir, 'manifest.json'), {});
+              let files = 0;
+              try {
+                files = countFilesRecursive(dir);
+              } catch { files = Number(manifest.dataFiles || 0) + Number(manifest.sessionFiles || 0); }
+              return { name: d.name, createdAt: manifest.createdAt || '', files };
+            })
+            .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+            .slice(0, 30);
+        } catch { items = []; }
+        return sendJson(res, 200, { items });
       }
 
       // WA Controls
@@ -5275,9 +5279,6 @@ function createDashboardServer() {
           if (Number.isFinite(Number(b.moderation.maxWarnings))) settings.moderation.maxWarnings = Math.max(1, Math.min(10, Number(b.moderation.maxWarnings)));
           if (typeof b.moderation.welcomeTemplate === 'string') settings.moderation.welcomeTemplate = b.moderation.welcomeTemplate.slice(0, 800);
         }
-        if (typeof b.newDashboardPassword === 'string' && b.newDashboardPassword.length >= 6) {
-          settings.dashboard.passwordHash = hashPassword(b.newDashboardPassword);
-        }
         scheduleSave('settings', FILES.settings, settings);
         return sendJson(res, 200, { ok: true });
       }
@@ -5308,15 +5309,7 @@ function printBanner() {
   console.log(`${C.cyan}╠══════════════════════════════════════════════════════════════╣${C.reset}`);
   console.log(`${C.cyan}║${C.reset}  📦 Unique Commands : ${C.green}${commands.size}${C.reset} across ${categories.size} categories`);
   console.log(`${C.cyan}║${C.reset}  🧩 Custom VV Slots : ${C.green}${Object.keys(customCommands).length}${C.reset} (.vv1–.vv100 + custom)`);
-  console.log(`${C.cyan}║${C.reset}  🖥️  Dashboard URL   : ${C.cyan}${dashUrl}${C.reset} (local-only auth)`);
-  console.log(`${C.cyan}║${C.reset}  🤖 AI Provider     : ${getEffectiveAiKey() ? `${C.green}Live (${settings.ai.model})${C.reset}` : `${C.yellow}Offline Smart Fallback (set AI_API_KEY)${C.reset}`}`);
-  console.log(`${C.cyan}║${C.reset}  🎬 Tools Detected  : ffmpeg=${envTools.ffmpeg ? 'YES' : 'NO'} | yt-dlp=${envTools.ytdlp ? 'YES' : 'NO'}`);
-  console.log(`${C.cyan}║${C.reset}  ⚙️  Runtime         : Node ${process.version} | ${os.platform()}/${os.arch()}`);
-  if (generatedBootstrapPassword) {
-    console.log(`${C.cyan}╠══════════════════════════════════════════════════════════════╣${C.reset}`);
-    console.log(`${C.cyan}║${C.reset}  ${C.yellow}🔑 INITIAL DASHBOARD LOGIN (saved hashed):${C.reset}`);
-    console.log(`${C.cyan}║${C.reset}     User: ${C.bold}${settings.dashboard.username}${C.reset}  |  Pass: ${C.bold}${generatedBootstrapPassword}${C.reset}`);
-  }
+  console.log(`${C.cyan}║${C.reset}  🖥️  Dashboard URL   : ${C.cyan}${dashUrl}${C.reset} (127.0.0.1 only — no password)`);
   console.log(`${C.cyan}╚══════════════════════════════════════════════════════════════╝${C.reset}\n`);
 }
 
@@ -5329,7 +5322,7 @@ async function runSelfTest() {
     console.log(`  ${cond ? C.green + 'PASS' : C.red + 'FAIL'}${C.reset} ${label}${detail ? ` — ${detail}` : ''}`);
   };
 
-  check('Command count >= 800', commands.size >= 800, `Registered: ${commands.size} unique primary commands`);
+  check('Command count >= 1300', commands.size >= 1300, `Registered: ${commands.size} unique primary commands`);
   check('Zero duplicate commands', commands.size === [...categories.values()].flat().length, `Categories sum: ${[...categories.values()].flat().length}`);
   check('VV1–VV100 all registered', Array.from({ length: 100 }, (_, i) => commands.has(`vv${i + 1}`)).every(Boolean));
   check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','sticker','toimg','weather','translate','ai','group','welcome','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
@@ -5354,7 +5347,7 @@ async function runSelfTest() {
   // Verify honest redaction of secrets
   const safe = getSafeSettings();
   check('API key redacted in safe settings', safe.ai.apiKey === '');
-  check('Password hash redacted in safe settings', safe.dashboard.passwordHash === '' && safe.dashboard.sessionSecret === '');
+  check('Local-only dashboard: no password fields persisted', safe.dashboard.host === '127.0.0.1' && !('passwordHash' in safe.dashboard) && !('sessionSecret' in safe.dashboard));
 
   // Verify image magic byte validation
   const pngHdr = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0,0,0,0,0,0,0,0]);
@@ -5366,24 +5359,20 @@ async function runSelfTest() {
   await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
   const port = testServer.address().port;
   const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
+  const htmlText = await htmlRes.text();
   check('Dashboard HTML serves 200', htmlRes.status === 200);
-  const unauthRes = await fetch(`http://127.0.0.1:${port}/api/overview`);
-  check('Dashboard API blocks unauthenticated (401)', unauthRes.status === 401);
-
-  const tempPass = 'SelfTest-Pass-123';
-  const origHash = settings.dashboard.passwordHash;
-  settings.dashboard.passwordHash = hashPassword(tempPass);
-  const loginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: settings.dashboard.username, password: tempPass }),
-  });
-  const setCookie = loginRes.headers.get('set-cookie') || '';
-  check('Dashboard login succeeds', loginRes.status === 200 && setCookie.includes('niazi_sid='));
-  const ovRes = await fetch(`http://127.0.0.1:${port}/api/overview`, { headers: { Cookie: setCookie.split(';')[0] } });
+  check('Dashboard has no password/login portal', !/loginPass|loginForm|loginScreen|setNewPass/i.test(htmlText));
+  const ovRes = await fetch(`http://127.0.0.1:${port}/api/overview`);
   const ovData = await ovRes.json();
-  check('Dashboard /api/overview returns commandCount', ovRes.status === 200 && ovData.commandCount === commands.size);
-  settings.dashboard.passwordHash = origHash;
+  check('Dashboard /api/overview opens without password (200)', ovRes.status === 200 && ovData.commandCount === commands.size);
+  const sysRes = await fetch(`http://127.0.0.1:${port}/api/system`);
+  const sysData = await sysRes.json();
+  check('Dashboard /api/system reports loopback host', sysRes.status === 200 && sysData.dashboard?.host === '127.0.0.1');
+  const loginGone = await fetch(`http://127.0.0.1:${port}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  check('Legacy auth endpoints removed', [403, 404].includes(loginGone.status));
+  const csrfBlocked = await fetch(`http://127.0.0.1:${port}/api/backup`, { method: 'POST' });
+  check('State-changing API without CSRF header rejected (403)', csrfBlocked.status === 403);
+  check('Dashboard bound host is 127.0.0.1', settings.dashboard.host === '127.0.0.1');
   testServer.close();
 
   // Verify Baileys import loads cleanly
