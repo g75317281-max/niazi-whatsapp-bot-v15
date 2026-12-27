@@ -6180,6 +6180,20 @@ function createDashboardServer() {
         return sendJson(res, 200, { output: typeof out === 'string' ? out : (out?.text || JSON.stringify(out)) });
       }
 
+      // Custom Commands export / import
+      if (method === 'GET' && pathname === '/api/custom/export') {
+        flushAllSaves();
+        const data = exportCustomCommandsObject();
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="niazi-custom-commands.json"', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(JSON.stringify(data, null, 2));
+      }
+      if (method === 'POST' && pathname === '/api/custom/import') {
+        const b = await readJsonBody(req);
+        const payload = (b && b.data !== undefined) ? b.data : b;
+        const result = importCustomCommandsObject(payload);
+        if (!result.ok) return sendJson(res, 400, { error: result.reason || 'Import failed' });
+        return sendJson(res, 200, { ok: true, result, items: getCustomCommandList() });
+      }
       // Custom Commands CRUD
       if (method === 'GET' && pathname === '/api/custom') {
         return sendJson(res, 200, { items: getCustomCommandList() });
