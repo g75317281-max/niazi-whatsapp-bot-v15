@@ -4312,39 +4312,25 @@ function getDashboardHtml() {
 </head>
 <body>
 
-<div id="loginScreen">
-  <div class="login-card">
-    <span class="brand-badge">Local Control Panel • V15</span>
-    <h1>NIAZI WHATSAPP BOT</h1>
-    <p>ULTRA MAX AI EDITION — Authenticated Control Center</p>
-    <form id="loginForm">
-      <label>Username</label>
-      <input id="loginUser" value="admin" autocomplete="username" required />
-      <label>Password</label>
-      <input id="loginPass" type="password" autocomplete="current-password" placeholder="Enter dashboard password" required />
-      <button class="btn btn-primary btn-full" type="submit">Unlock Dashboard</button>
-    </form>
-    <div id="loginErr" class="alert alert-err hidden"></div>
-  </div>
-</div>
-
-<div id="appShell" class="hidden">
+<!-- No password portal: local dashboard opens directly (loopback 127.0.0.1 only). -->
+<div id="appShell">
   <aside>
     <div class="logo-box">
       <h2>⚡ NIAZI V15</h2>
       <span>ULTRA MAX AI EDITION</span>
     </div>
     <button class="nav-btn active" data-tab="overview">💠 Overview</button>
-    <button class="nav-btn" data-tab="login">🔗 WA Login & QR</button>
-    <button class="nav-btn" data-tab="catalog">📚 800+ Commands</button>
-    <button class="nav-btn" data-tab="custom">🧩 Custom & VV</button>
-    <button class="nav-btn" data-tab="media">🎵 Music & Video</button>
-    <button class="nav-btn" data-tab="ai">🤖 AI Studio</button>
-    <button class="nav-btn" data-tab="groups">👥 Group Rules</button>
+    <button class="nav-btn" data-tab="login">🔗 WhatsApp Connection</button>
+    <button class="nav-btn" data-tab="catalog">📚 1300+ Command Catalog</button>
+    <button class="nav-btn" data-tab="custom">🧩 Custom Commands & VV</button>
+    <button class="nav-btn" data-tab="media">🎵 Music & Video Manager</button>
+    <button class="nav-btn" data-tab="ai">🤖 AI Configuration</button>
+    <button class="nav-btn" data-tab="groups">👥 Group Settings</button>
     <button class="nav-btn" data-tab="dp">🖼️ Profile Picture</button>
-    <button class="nav-btn" data-tab="logs">🧾 Stats & Logs</button>
-    <button class="nav-btn" data-tab="settings">⚙️ Settings</button>
-    <button class="nav-btn" id="btnDashLogout" style="margin-top:auto;color:#fca5a5;">🚪 Sign Out</button>
+    <button class="nav-btn" data-tab="logs">🧾 Stats & Error Logs</button>
+    <button class="nav-btn" data-tab="backup">💾 Backup Manager</button>
+    <button class="nav-btn" data-tab="system">🖥️ System Info</button>
+    <button class="nav-btn" data-tab="settings">⚙️ Bot Settings</button>
   </aside>
 
   <main>
@@ -4405,10 +4391,11 @@ function getDashboardHtml() {
       </div>
     </section>
 
-    <!-- 800+ COMMAND CATALOG -->
+    <!-- 1300+ COMMAND CATALOG & MANAGER -->
     <section id="tab-catalog" class="tab hidden">
       <div class="card">
-        <h3>Command Catalog <span class="tag" id="catCountBadge">0</span></h3>
+        <h3>1300+ Command Catalog <span class="tag" id="catCountBadge">0</span></h3>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:10px">Click <strong>Test</strong> to execute any command without WhatsApp. Commands marked <span class="tag tag-warn">UNAVAILABLE</span> state exactly what is missing (tools, credentials or a live WhatsApp connection).</p>
         <div class="row" style="margin-bottom:12px">
           <input id="catSearch" placeholder="Search command or description..." style="max-width:300px" oninput="loadCatalog()" />
           <select id="catFilter" style="max-width:220px" onchange="loadCatalog()"><option value="">All Categories</option></select>
@@ -4587,11 +4574,30 @@ function getDashboardHtml() {
             <input id="setTz" placeholder="Asia/Karachi" />
             <label>Authorized Media Download</label>
             <select id="setMediaAuth"><option value="false">Disabled (Official Links Only)</option><option value="true">Enabled (Authorized Content Only)</option></select>
-            <label>New Dashboard Password (optional)</label>
-            <input id="setNewPass" type="password" placeholder="Min 6 chars to change" />
+            <label>Dashboard Access</label>
+            <div class="alert alert-ok" style="font-size:12px">Local only (127.0.0.1) — no password, no login screen.</div>
           </div>
         </div>
         <button class="btn btn-primary" style="margin-top:16px" onclick="saveSettings()">Save Settings</button>
+      </div>
+    </section>
+    <!-- BACKUP MANAGER -->
+    <section id="tab-backup" class="tab hidden">
+      <div class="card">
+        <h3>Backup Manager</h3>
+        <p style="font-size:13px;color:var(--muted);margin-bottom:12px">Snapshots save settings, database, custom commands, AI memory and the WhatsApp session folder locally (session files are never uploaded to Git).</p>
+        <button class="btn btn-primary" onclick="createBackup()">💾 Create Backup Now</button>
+        <div id="backupList" style="margin-top:14px"></div>
+      </div>
+    </section>
+
+    <!-- SYSTEM INFORMATION -->
+    <section id="tab-system" class="tab hidden">
+      <div class="card">
+        <h3>System Information</h3>
+        <div class="table-wrap">
+          <table><tbody id="systemBody"></tbody></table>
+        </div>
       </div>
     </section>
   </main>
