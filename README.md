@@ -5,6 +5,7 @@ Single-file Node.js WhatsApp automation bot powered by **Baileys v7** with **1,3
 - **Project owner:** NIAZI G
 - **Version:** 15.0 (Ultra Max AI)
 - **Repository:** https://github.com/g75317281-max/niazi-whatsapp-bot-v15
+- **Complete Command List:** [`COMMANDS.md`](COMMANDS.md) (all 1,361 commands with description, usage, permission & status) • [`commands.txt`](commands.txt) (plain command names, category-wise)
 
 ## Highlights
 
