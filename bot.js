@@ -5773,7 +5773,7 @@ async function loadCatalog() {
   document.getElementById('catBody').innerHTML = d.items.slice(0, 250).map((c) =>
     '<tr><td><code>.' + escapeHtml(c.name) + '</code></td><td><span class="tag">' + escapeHtml(c.category) + '</span></td>' +
     '<td>' + escapeHtml(c.desc) + '</td><td><span class="tag ' + (c.status === 'active' ? 'tag-ok' : 'tag-warn') + '">' + escapeHtml(c.status) + '</span></td>' +
-    '<td>' + c.hits + '</td><td><button class="btn btn-ghost btn-sm" onclick="testCmd(\'' + escapeHtml(c.name) + '\')">Run</button></td></tr>'
+    '<td>' + c.hits + '</td><td><button class="btn btn-ghost btn-sm" onclick="testCmd(\\'' + escapeHtml(c.name) + '\\')">Run</button></td></tr>'
   ).join('');
 }
 
@@ -5819,8 +5819,8 @@ function renderCustomTable() {
   document.getElementById('ccBody').innerHTML = list.slice(0, 120).map((c) =>
     '<tr><td><code>.' + escapeHtml(c.name) + '</code>' + (c.adminOnly ? ' 🔒' : '') + '</td><td><span class="tag">' + escapeHtml(c.type) + '</span></td>' +
     '<td>' + escapeHtml((c.response || c.mediaUrl || '').slice(0, 48)) + '</td><td>' + (c.hits || 0) + '</td>' +
-    '<td><button class="btn btn-ghost btn-sm" onclick="editCustom(\'' + escapeHtml(c.name) + '\')">Edit</button> ' +
-    '<button class="btn btn-red btn-sm" onclick="delCustom(\'' + escapeHtml(c.name) + '\')">Del</button></td></tr>'
+    '<td><button class="btn btn-ghost btn-sm" onclick="editCustom(\\'' + escapeHtml(c.name) + '\\')">Edit</button> ' +
+    '<button class="btn btn-red btn-sm" onclick="delCustom(\\'' + escapeHtml(c.name) + '\\')">Del</button></td></tr>'
   ).join('');
 }
 
