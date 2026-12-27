@@ -1,0 +1,35 @@
+{
+  "name": "niazi-whatsapp-bot-v15-ultra-max",
+  "version": "15.0.0",
+  "description": "NIAZI WHATSAPP BOT V15 — ULTRA MAX AI EDITION (Single-File Baileys Bot + Control Dashboard)",
+  "main": "bot.js",
+  "type": "module",
+  "scripts": {
+    "start": "node bot.js",
+    "dev": "node --watch bot.js",
+    "pair": "node bot.js --pair",
+    "dashboard": "node bot.js --dashboard-only",
+    "check": "node --check bot.js",
+    "test": "node bot.js --selftest"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "whatsapp-bot",
+    "baileys",
+    "niazi",
+    "termux",
+    "dashboard",
+    "ai-bot"
+  ],
+  "author": "NIAZI",
+  "license": "MIT",
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^7.3.1",
+    "pino": "^10.4.0",
+    "qrcode": "^1.5.4",
+    "yt-search": "^2.13.1"
+  }
+}

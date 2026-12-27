@@ -1,0 +1,11 @@
+node_modules/
+session/
+data/
+backups/
+logs/
+media/
+.env
+*.zip
+*.log
+*.tmp
+.DS_Store
