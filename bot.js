@@ -104,29 +104,8 @@ function writeJsonAtomic(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
-function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
-  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-function verifyPassword(password, storedHash) {
-  if (!storedHash || !storedHash.includes(':')) return false;
-  const [salt, keyHex] = storedHash.split(':');
-  if (!salt || !keyHex) return false;
-  const derived = crypto.scryptSync(String(password), salt, 64);
-  const keyBuf = Buffer.from(keyHex, 'hex');
-  if (derived.length !== keyBuf.length) return false;
-  return crypto.timingSafeEqual(derived, keyBuf);
-}
-
-let generatedBootstrapPassword = null;
-
+// The local dashboard has NO password system (127.0.0.1 loopback only).
 function createDefaultSettings() {
-  const envPass = process.env.DASHBOARD_PASSWORD;
-  const initialPass = envPass && envPass.length >= 6
-    ? envPass
-    : `Niazi-${crypto.randomBytes(4).toString('hex')}`;
-  if (!envPass) generatedBootstrapPassword = initialPass;
   return {
     botName: 'NIAZI WHATSAPP BOT V15',
     ownerName: 'NIAZI',
@@ -170,11 +149,8 @@ function createDefaultSettings() {
       goodbyeTemplate: '╭━━━✦ *GOODBYE* ✦━━━╮\n┃ 👋 {user} left {group}\n┃ 👥 Remaining: {count}\n╰━━━━━━━━━━━━━━━━━━╯',
     },
     dashboard: {
-      host: process.env.DASHBOARD_HOST || '127.0.0.1',
+      host: '127.0.0.1', // LOOPBACK ONLY — never exposed to the network
       port: Number(process.env.DASHBOARD_PORT || 8787),
-      username: process.env.DASHBOARD_USER || 'admin',
-      passwordHash: hashPassword(initialPass),
-      sessionSecret: crypto.randomBytes(32).toString('hex'),
       enabled: true,
     },
   };
@@ -194,20 +170,21 @@ function mergeDeep(target, source) {
 
 const isFirstSettings = !fs.existsSync(FILES.settings);
 const settings = mergeDeep(createDefaultSettings(), readJsonSafe(FILES.settings, {}));
-if (!isFirstSettings) {
-  generatedBootstrapPassword = null;
-}
-if (process.env.DASHBOARD_HOST) settings.dashboard.host = process.env.DASHBOARD_HOST;
+// Legacy dashboard password/session fields from old versions are dropped permanently.
+settings.dashboard.host = '127.0.0.1';
+delete settings.dashboard.username;
+delete settings.dashboard.passwordHash;
+delete settings.dashboard.sessionSecret;
 if (process.env.DASHBOARD_PORT && Number.isFinite(Number(process.env.DASHBOARD_PORT))) {
   settings.dashboard.port = Number(process.env.DASHBOARD_PORT);
 }
-if (process.env.DASHBOARD_USER) settings.dashboard.username = process.env.DASHBOARD_USER;
 if (process.env.AI_BASE_URL) settings.ai.baseUrl = process.env.AI_BASE_URL;
 if (process.env.AI_MODEL) settings.ai.model = process.env.AI_MODEL;
 if (isFirstSettings) {
   writeJsonAtomic(FILES.settings, settings);
-} else if (process.env.DASHBOARD_PASSWORD && process.env.DASHBOARD_PASSWORD.length >= 6) {
-  settings.dashboard.passwordHash = hashPassword(process.env.DASHBOARD_PASSWORD);
+} else if (readJsonSafe(FILES.settings, {}).dashboard?.passwordHash) {
+  // Scrub the old password hash from the persisted settings file.
+  writeJsonAtomic(FILES.settings, settings);
 }
 
 function createDefaultDb() {
@@ -403,9 +380,8 @@ function getSafeSettings() {
   const clone = JSON.parse(JSON.stringify(settings));
   clone.ai.hasApiKey = Boolean(getEffectiveAiKey());
   clone.ai.apiKey = ''; // Never expose API keys
-  clone.dashboard.hasPassword = Boolean(settings.dashboard.passwordHash);
-  clone.dashboard.passwordHash = '';
-  clone.dashboard.sessionSecret = '';
+  clone.dashboard.localOnly = true;
+  clone.dashboard.host = '127.0.0.1';
   return clone;
 }
 
@@ -4148,47 +4124,10 @@ reminderInterval.unref?.();
 // 25. HTTP CONTROL DASHBOARD (LOCAL-ONLY, AUTHENTICATED, ZERO EXTRA DEPS)
 // ─────────────────────────────────────────────────────────────────────────────
 
-const dashboardSessions = new Map(); // token -> { user, createdAt, expiresAt }
-const loginAttempts = new Map(); // ip -> { count, resetAt }
-
-function parseCookies(header = '') {
-  const out = {};
-  for (const part of String(header).split(';')) {
-    const idx = part.indexOf('=');
-    if (idx > 0) {
-      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
-    }
-  }
-  return out;
-}
-
-function getAuthenticatedSession(req) {
-  const cookies = parseCookies(req.headers.cookie || '');
-  const token = cookies.niazi_sid || req.headers['x-auth-token'];
-  if (!token) return null;
-  const sess = dashboardSessions.get(token);
-  if (!sess) return null;
-  if (Date.now() > sess.expiresAt) {
-    dashboardSessions.delete(token);
-    return null;
-  }
-  return { token, ...sess };
-}
-
-function checkLoginRateLimit(ip) {
-  const now = Date.now();
-  let rec = loginAttempts.get(ip);
-  if (!rec || now > rec.resetAt) {
-    rec = { count: 0, resetAt: now + 15 * 60 * 1000 };
-    loginAttempts.set(ip, rec);
-  }
-  return rec.count < 12;
-}
-
-function recordFailedLogin(ip) {
-  const rec = loginAttempts.get(ip) || { count: 0, resetAt: Date.now() + 15 * 60 * 1000 };
-  rec.count++;
-  loginAttempts.set(ip, rec);
+// Local-host guard: the dashboard API only answers requests from loopback.
+function isLoopbackRequest(req) {
+  const addr = String(req.socket?.remoteAddress || '');
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 
 function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
