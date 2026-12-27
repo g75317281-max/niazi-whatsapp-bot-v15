@@ -5226,28 +5226,12 @@ function getDashboardHtml() {
   }
   button, input, select, textarea { font-family: inherit; color: var(--text); }
   .hidden { display: none !important; }
-  /* Login Screen */
-  #loginScreen {
-    min-height: 100vh;
-    display: flex; align-items: center; justify-content: center;
-    padding: 20px;
-  }
-  .login-card {
-    width: 100%; max-width: 420px;
-    background: rgba(11,20,38,0.92);
-    border: 1px solid var(--border);
-    border-radius: 18px;
-    padding: 34px 30px;
-    box-shadow: 0 24px 80px rgba(0,0,0,0.6), 0 0 35px rgba(0,229,255,0.08);
-  }
   .brand-badge {
     display: inline-block; font-size: 11px; letter-spacing: 1.5px;
     text-transform: uppercase; color: var(--cyan);
     background: rgba(0,229,255,0.1); border: 1px solid var(--border);
     padding: 4px 10px; border-radius: 999px; margin-bottom: 12px;
   }
-  .login-card h1 { font-size: 24px; background: linear-gradient(90deg, var(--cyan), var(--blue), var(--purple)); -webkit-background-clip: text; color: transparent; margin-bottom: 6px; }
-  .login-card p { color: var(--muted); font-size: 13px; margin-bottom: 22px; }
   label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 6px; }
   input, select, textarea {
     width: 100%; background: var(--bg); border: 1px solid rgba(142,164,200,0.25);
@@ -5458,7 +5442,11 @@ function getDashboardHtml() {
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
             <input type="checkbox" id="ccAdmin" style="width:auto" /> Admin / Owner only
           </label>
-          <button class="btn btn-primary" style="margin-top:14px" onclick="saveCustomCmd()">Save Command</button>
+          <div class="row" style="margin-top:14px">
+            <button class="btn btn-primary" onclick="saveCustomCmd()">Save Command</button>
+            <button class="btn btn-purple" onclick="exportCustomCmds()">⬇ Export JSON</button>
+            <label class="btn btn-green" style="margin:0;cursor:pointer;text-align:center">⬆ Import JSON<input type="file" id="ccImportFile" accept="application/json,.json" onchange="importCustomCmds(this)" style="display:none" /></label>
+          </div>
         </div>
         <div class="card">
           <h3>Saved Custom Commands <span class="tag tag-purple" id="ccCountBadge">0</span></h3>
@@ -5797,6 +5785,25 @@ async function testCmd(name) {
     const r = await api('/api/commands/test', { method: 'POST', body: JSON.stringify({ name, text: '' }) });
     out.textContent = r.output;
   } catch (e) { out.textContent = 'Error: ' + e.message; }
+}
+
+function exportCustomCmds() {
+  window.location.href = '/api/custom/export';
+}
+
+async function importCustomCmds(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    let data;
+    try { data = JSON.parse(text); } catch (_) { throw new Error('File valid JSON nahi hai.'); }
+    const d = await api('/api/custom/import', { method: 'POST', body: JSON.stringify({ data }) });
+    const r = d.result || {};
+    toast('Imported: ' + (r.imported || 0) + ', skipped: ' + (r.skipped || 0));
+    await loadCustom();
+  } catch (e) { toast(e.message, false); }
+  input.value = '';
 }
 
 async function loadCustom() {
