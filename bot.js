@@ -5917,7 +5917,7 @@ async function refreshOverview() {
         pairEl.dataset.code = formatted;
         pairEl.innerHTML = '<div class="code-big" id="pairCodeBox">' + escapeHtml(formatted) + '</div>' +
           '<div class="row"><button class="btn btn-primary btn-sm" onclick="copyPairCode(\'' + escapeHtml(formatted) + '\')">📋 Copy Code</button>' +
-          (d.wa.pairingPhone ? '<span class="tag tag-purple">+` + escapeHtml(d.wa.pairingPhone) + `</span>' : '') +
+          (d.wa.pairingPhone ? '<span class="tag tag-purple">+' + escapeHtml(d.wa.pairingPhone) + '</span>' : '') +
           '</div><div class="pair-steps">Open <b>WhatsApp → Linked Devices → Link a device → Link with phone number</b> and enter this code. Code auto-updates here.</div>';
       }
     } else if (d.wa.status === 'connected') {
