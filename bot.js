@@ -24,7 +24,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import readline from 'node:readline';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
@@ -71,6 +71,7 @@ const MODE_PAIR = CLI_FLAGS.has('--pair');
 const MODE_DASHBOARD_ONLY = CLI_FLAGS.has('--dashboard-only');
 const MODE_SELFTEST = CLI_FLAGS.has('--selftest');
 const MODE_BACKUP = CLI_FLAGS.has('--backup');
+const MODE_NO_OPEN = CLI_FLAGS.has('--no-open');
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 2. DIRECTORY BOOTSTRAP & SAFE JSON PERSISTENCE
@@ -172,10 +173,14 @@ const isFirstSettings = !fs.existsSync(FILES.settings);
 const settings = mergeDeep(createDefaultSettings(), readJsonSafe(FILES.settings, {}));
 // Legacy dashboard password/session fields from old versions are dropped permanently.
 settings.dashboard.host = '127.0.0.1';
+settings.dashboard.enabled = true;
 delete settings.dashboard.username;
 delete settings.dashboard.passwordHash;
 delete settings.dashboard.sessionSecret;
-if (process.env.DASHBOARD_PORT && Number.isFinite(Number(process.env.DASHBOARD_PORT))) {
+if (!Number.isFinite(Number(settings.dashboard.port)) || Number(settings.dashboard.port) <= 0) {
+  settings.dashboard.port = 8787;
+}
+if (process.env.DASHBOARD_PORT && Number.isFinite(Number(process.env.DASHBOARD_PORT)) && Number(process.env.DASHBOARD_PORT) > 0) {
   settings.dashboard.port = Number(process.env.DASHBOARD_PORT);
 }
 if (process.env.AI_BASE_URL) settings.ai.baseUrl = process.env.AI_BASE_URL;
@@ -1332,7 +1337,7 @@ register({ name: 'changelog', category: 'Core & System', desc: 'Show V15 release
   '▸ Local authenticated HTTP control dashboard',
   '▸ Termux compatibility & JSON atomic storage',
 ].join('\n')) });
-register({ name: 'dashboard', category: 'Core & System', desc: 'Show local dashboard address', run: async () => fmt.cyan('Control Dashboard', `Address: \`http://${settings.dashboard.host}:${settings.dashboard.port}\`\nAuth: Required (local-only by default)\nUsername: \`${settings.dashboard.username}\``) });
+register({ name: 'dashboard', category: 'Core & System', desc: 'Show local dashboard address', run: async () => fmt.cyan('Control Dashboard', `Address: \`${currentDashboardUrl()}\`\nAccess: Local machine only (127.0.0.1) — no password, no login screen`) });
 register({ name: 'mode', category: 'Core & System', desc: 'Switch bot mode public/private (owner)', usage: '.mode <public|private>', perm: 'owner', run: async (ctx) => {
   const m = (ctx.args[0] || '').toLowerCase();
   if (!['public', 'private'].includes(m)) return fmt.warn('Usage', 'Use `.mode public` or `.mode private`');
@@ -4013,21 +4018,95 @@ async function handleGroupParticipants(sock, event) {
   }
 }
 
+function clearSessionDirectory() {
+  try {
+    for (const f of fs.readdirSync(DIRS.session)) {
+      fs.rmSync(path.join(DIRS.session, f), { recursive: true, force: true });
+    }
+  } catch {}
+}
+
+function isWaSocketOpen(sock) {
+  try {
+    const ws = sock?.ws;
+    if (!ws) return false;
+    if (typeof ws.isOpen === 'boolean') return ws.isOpen;
+    if (typeof ws.readyState === 'number') return ws.readyState === 1;
+    return true;
+  } catch { return false; }
+}
+
+async function requestPairingCodeForSocket(sock, phone) {
+  const clean = fmt.cleanPhone(phone);
+  const MAX_ATTEMPTS = 5;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    if (waState.sock !== sock) return '';
+    if (sock.authState?.creds?.registered) return '';
+    if (!isWaSocketOpen(sock)) {
+      if (attempt === 1) logLine('PAIR', 'Waiting for WhatsApp Web socket to open...', C.cyan);
+      if (attempt < MAX_ATTEMPTS) {
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      break;
+    }
+    try {
+      const code = await sock.requestPairingCode(clean);
+      if (code && waState.sock === sock) {
+        waState.pairingCode = String(code).toUpperCase();
+        waState.pairingPhone = clean;
+        waState.status = 'pairing';
+        waState.lastError = '';
+        logLine('PAIR', `${C.purple}Pairing Code for +${clean}: ${C.bold}${waState.pairingCode}${C.reset}`, C.purple);
+        console.log(`\n${C.cyan}── WHATSAPP → LINKED DEVICES → LINK WITH PHONE NUMBER ──${C.reset}\n   Phone: +${clean}\n   Code : ${C.bold}${waState.pairingCode}${C.reset}\n`);
+        return waState.pairingCode;
+      }
+      throw new Error('Empty pairing code response');
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (waState.sock !== sock) return '';
+      waState.lastError = `Pairing attempt ${attempt} failed: ${msg}`;
+      recordError('PAIRING_CODE', e);
+      logLine('PAIR', `Pairing attempt ${attempt}/${MAX_ATTEMPTS} failed: ${msg}`, C.yellow);
+      if (attempt < MAX_ATTEMPTS) {
+        await new Promise((r) => setTimeout(r, Math.min(4000, 800 * attempt)));
+      }
+    }
+  }
+  if (waState.sock === sock) {
+    waState.lastError = waState.lastError || 'Pairing code could not be generated. Try again or use QR.';
+  }
+  return '';
+}
+
 async function startWhatsApp({ requestPairingPhone = '' } = {}) {
+  const pairPhone = fmt.cleanPhone(requestPairingPhone);
   if (waState.reconnectTimer) { clearTimeout(waState.reconnectTimer); waState.reconnectTimer = null; }
-  if (waState.sock) {
-    try { waState.sock.end(undefined); } catch {}
-    waState.sock = null;
+  const prevSock = waState.sock;
+  waState.sock = null;
+  if (prevSock) {
+    try { prevSock.end(undefined); } catch {}
   }
   waState.manualStop = false;
-  waState.status = 'connecting';
+  waState.status = pairPhone.length >= 8 ? 'pairing' : 'connecting';
   waState.lastError = '';
   waState.qrText = '';
   waState.qrDataUrl = '';
+  if (pairPhone.length >= 8) {
+    waState.pairingPhone = pairPhone;
+    waState.pairingCode = '';
+  }
 
   try {
     await loadWaDeps();
     const { state, saveCreds } = await baileys.useMultiFileAuthState(DIRS.session);
+    if (pairPhone.length >= 8 && state?.creds?.registered) {
+      waState.status = 'logged_out';
+      waState.pairingCode = '';
+      waState.lastError = 'Session already linked. Logout first, then request a new pairing code.';
+      logLine('PAIR', waState.lastError, C.yellow);
+      return;
+    }
     const { version } = await baileys.fetchLatestBaileysVersion();
     logLine('WA', `Starting Baileys socket (WA Web v${version.join('.')})...`, C.blue);
 
@@ -4049,9 +4128,10 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
     sock.ev.on('creds.update', saveCreds);
 
     sock.ev.on('connection.update', async (update) => {
+      if (waState.sock !== sock) return;
       const { connection, lastDisconnect, qr } = update;
 
-      if (qr && !requestPairingPhone) {
+      if (qr && !pairPhone && !waState.pairingPhone) {
         waState.status = 'qr';
         waState.qrText = qr;
         try {
@@ -4066,6 +4146,8 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
         waState.qrText = '';
         waState.qrDataUrl = '';
         waState.pairingCode = '';
+        waState.pairingPhone = '';
+        waState.lastError = '';
         waState.reconnectAttempts = 0;
         const jid = baileys.jidNormalizedUser(sock.user?.id || '');
         waState.userPhone = jid.split('@')[0].split(':')[0];
@@ -4074,11 +4156,15 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
       }
 
       if (connection === 'close') {
+        if (waState.sock !== sock) return;
         const code = lastDisconnect?.error?.output?.statusCode || 0;
         const loggedOut = code === baileys.DisconnectReason.loggedOut;
         if (loggedOut) {
           waState.status = 'logged_out';
-          waState.lastError = 'Session logged out from WhatsApp. Scan QR or pair again.';
+          waState.pairingCode = '';
+          waState.pairingPhone = '';
+          waState.sock = null;
+          waState.lastError = 'Session logged out from WhatsApp. Pair again with phone number or QR.';
           logLine('WA', 'Session logged out. Clear session and re-link via Dashboard or --pair.', C.red);
           return;
         }
@@ -4086,18 +4172,21 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
           waState.status = 'stopped';
           return;
         }
+        const keepPairPhone = waState.pairingPhone || pairPhone;
+        waState.pairingCode = '';
         waState.reconnectAttempts++;
         const waitMs = Math.min(30000, 2000 * Math.pow(1.6, Math.min(waState.reconnectAttempts, 6)));
-        waState.status = 'connecting';
+        waState.status = keepPairPhone ? 'pairing' : 'connecting';
         waState.lastError = `Disconnected (code ${code}). Reconnecting in ${(waitMs / 1000).toFixed(1)}s...`;
         logLine('WA', waState.lastError, C.yellow);
         waState.reconnectTimer = setTimeout(() => {
-          startWhatsApp().catch((e) => recordError('RECONNECT', e));
+          startWhatsApp({ requestPairingPhone: keepPairPhone }).catch((e) => recordError('RECONNECT', e));
         }, waitMs);
       }
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (waState.sock !== sock) return;
       if (type !== 'notify' && type !== 'append') return;
       for (const m of messages || []) {
         await handleIncomingMessage(sock, m).catch((e) => recordError('MSG_UPSERT', e));
@@ -4105,27 +4194,21 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
     });
 
     sock.ev.on('group-participants.update', async (ev) => {
+      if (waState.sock !== sock) return;
       await handleGroupParticipants(sock, ev);
     });
 
-    // Optional Pairing Code request
-    if (requestPairingPhone && !sock.authState?.creds?.registered) {
-      const clean = fmt.cleanPhone(requestPairingPhone);
-      if (clean.length < 8) {
-        waState.lastError = 'Invalid phone number for pairing code.';
-      } else {
+    // Pairing Code login (no QR scan needed)
+    if (pairPhone) {
+      if (pairPhone.length < 8 || pairPhone.length > 15) {
+        waState.lastError = 'Invalid phone number for pairing code. Use country code, e.g. 923001234567.';
+        logLine('PAIR', waState.lastError, C.red);
+      } else if (!sock.authState?.creds?.registered) {
         waState.status = 'pairing';
-        waState.pairingPhone = clean;
-        setTimeout(async () => {
-          try {
-            const code = await sock.requestPairingCode(clean);
-            waState.pairingCode = code;
-            logLine('PAIR', `${C.purple}Pairing Code for +${clean}: ${C.bold}${code}${C.reset}`, C.purple);
-          } catch (e) {
-            waState.lastError = `Pairing failed: ${e.message}`;
-            recordError('PAIRING_CODE', e);
-          }
-        }, 2500);
+        waState.pairingPhone = pairPhone;
+        waState.pairingCode = '';
+        logLine('PAIR', `Generating pairing code for +${pairPhone}...`, C.cyan);
+        requestPairingCodeForSocket(sock, pairPhone).catch((e) => recordError('PAIRING_CODE', e));
       }
     }
   } catch (err) {
@@ -4147,6 +4230,7 @@ async function stopWhatsApp() {
   waState.qrText = '';
   waState.qrDataUrl = '';
   waState.pairingCode = '';
+  waState.pairingPhone = '';
   logLine('WA', 'WhatsApp socket stopped.', C.yellow);
 }
 
@@ -4162,17 +4246,14 @@ async function logoutWhatsApp() {
     try { waState.sock.end(undefined); } catch {}
     waState.sock = null;
   }
-  try {
-    for (const f of fs.readdirSync(DIRS.session)) {
-      fs.rmSync(path.join(DIRS.session, f), { recursive: true, force: true });
-    }
-  } catch {}
+  clearSessionDirectory();
   waState.status = 'logged_out';
   waState.userPhone = '';
   waState.userName = '';
   waState.qrText = '';
   waState.qrDataUrl = '';
   waState.pairingCode = '';
+  waState.pairingPhone = '';
   logLine('WA', 'Logged out and cleared session directory.', C.yellow);
 }
 
@@ -5214,7 +5295,9 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new Error('Payload too large'));
+        const tooLarge = new Error('Payload too large');
+        tooLarge.statusCode = 413;
+        reject(tooLarge);
         req.destroy();
         return;
       }
@@ -5225,7 +5308,9 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       } catch {
-        reject(new Error('Invalid JSON payload'));
+        const badJson = new Error('Invalid JSON payload');
+        badJson.statusCode = 400;
+        reject(badJson);
       }
     });
     req.on('error', reject);
@@ -6066,6 +6151,32 @@ async function clearLogs() {
 }
 
 let dashboardServer = null;
+let dashboardServerUrl = '';
+
+function currentDashboardUrl() {
+  return dashboardServerUrl || `http://${settings.dashboard.host}:${settings.dashboard.port}`;
+}
+
+function openDashboardInBrowser(url) {
+  if (!url || MODE_NO_OPEN || process.env.NO_OPEN === '1' || process.env.CI) return;
+  const isTermux = Boolean(process.env.TERMUX_VERSION) || process.platform === 'android' || fs.existsSync('/data/data/com.termux');
+  const candidates = isTermux
+    ? [['termux-open-url', [url]], ['termux-open', [url]], ['am', ['start', '-a', 'android.intent.action.VIEW', '-d', url]]]
+    : process.platform === 'darwin'
+      ? [['open', [url]]]
+      : process.platform === 'win32'
+        ? [['cmd', ['/c', 'start', '', url]]]
+        : [['xdg-open', [url]], ['gio', ['open', url]], ['sensible-browser', [url]]];
+  for (const [cmd, args] of candidates) {
+    try {
+      const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+      child.on('error', () => {});
+      child.unref();
+      logLine('DASH', isTermux ? 'Opening dashboard in Termux browser...' : 'Opening dashboard in your browser...', C.cyan);
+      return;
+    } catch {}
+  }
+}
 
 function createDashboardServer() {
   return http.createServer(async (req, res) => {
@@ -6079,6 +6190,18 @@ function createDashboardServer() {
       if (!isLoopbackRequest(req)) {
         res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff' });
         return res.end('NIAZI dashboard is restricted to the local machine (127.0.0.1).');
+      }
+
+      // Lightweight readiness/health endpoint for auto-open probes and monitors
+      if (method === 'GET' && pathname === '/healthz') {
+        return sendJson(res, 200, {
+          ok: true,
+          app: APP_NAME,
+          version: APP_VERSION,
+          wa: waState.status,
+          dashboard: { host: settings.dashboard.host, port: settings.dashboard.port, url: currentDashboardUrl() },
+          timestamp: new Date().toISOString(),
+        });
       }
 
       // Serve single-page dashboard HTML — opens directly, no login portal
@@ -6149,7 +6272,7 @@ function createDashboardServer() {
           prefix: settings.prefix,
           mode: settings.mode,
           ownerCount: (settings.ownerNumbers || []).length,
-          dashboard: { host: settings.dashboard.host, port: settings.dashboard.port },
+          dashboard: { host: settings.dashboard.host, port: settings.dashboard.port, url: currentDashboardUrl() },
           tools: envTools,
           aiLive: Boolean(getEffectiveAiKey()),
           aiModel: settings.ai.model,
@@ -6200,9 +6323,15 @@ function createDashboardServer() {
       if (method === 'POST' && pathname === '/api/wa/pair') {
         const body = await readJsonBody(req);
         const phone = fmt.cleanPhone(body.phone);
-        if (phone.length < 8) return sendJson(res, 400, { error: 'Enter full phone number digits (e.g. 923001234567)' });
+        if (phone.length < 8 || phone.length > 15) {
+          return sendJson(res, 400, { error: 'Enter full phone number with country code (e.g. 923001234567)' });
+        }
+        waState.status = 'pairing';
+        waState.pairingPhone = phone;
+        waState.pairingCode = '';
+        waState.lastError = '';
         startWhatsApp({ requestPairingPhone: phone }).catch((e) => recordError('DASH_WA_PAIR', e));
-        return sendJson(res, 200, { ok: true, message: `Requesting pairing code for +${phone}...` });
+        return sendJson(res, 200, { ok: true, phone, message: `Requesting pairing code for +${phone}...` });
       }
 
       // Command Catalog
@@ -6390,10 +6519,73 @@ function createDashboardServer() {
 
       return sendJson(res, 404, { error: 'Not Found' });
     } catch (err) {
-      recordError(`HTTP:${pathname}`, err);
-      return sendJson(res, 500, { error: err.message || 'Internal Server Error' });
+      const status = Number(err?.statusCode) || 500;
+      if (status >= 500) recordError(`HTTP:${pathname}`, err);
+      return sendJson(res, status, { error: err.message || 'Internal Server Error' });
     }
   });
+}
+
+function bindDashboardServer(server, port, host) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      server.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+}
+
+async function startDashboardServer() {
+  if (!settings.dashboard.enabled) {
+    logLine('DASH', 'Dashboard disabled in settings; set dashboard.enabled=true to enable.', C.yellow);
+    return { ok: false, error: 'Dashboard disabled in settings', url: '' };
+  }
+  if (dashboardServer) {
+    try { await new Promise((r) => dashboardServer.close(r)); } catch {}
+    dashboardServer = null;
+  }
+  const host = settings.dashboard.host || '127.0.0.1';
+  const preferred = Number(settings.dashboard.port) || 8787;
+  const ports = [preferred];
+  for (let p = preferred + 1; p <= preferred + 10; p++) ports.push(p);
+  if (preferred !== 8787) ports.push(8787);
+  let lastErr = null;
+  for (const port of ports) {
+    const server = createDashboardServer();
+    try {
+      await bindDashboardServer(server, port, host);
+      dashboardServer = server;
+      if (port !== preferred) {
+        settings.dashboard.port = port;
+        try { writeJsonAtomic(FILES.settings, settings); } catch {}
+        logLine('DASH', `Port ${preferred} busy — dashboard moved to port ${port}`, C.yellow);
+      }
+      dashboardServerUrl = `http://${host}:${port}`;
+      server.on('error', (err) => {
+        logLine('DASH', `Server error: ${err.message}`, C.red);
+        recordError('DASHBOARD_SERVER', err);
+      });
+      return { ok: true, url: dashboardServerUrl, port };
+    } catch (err) {
+      lastErr = err;
+      try { server.close(); } catch {}
+      if (err.code === 'EADDRINUSE') {
+        logLine('DASH', `Port ${port} in use, trying next port...`, C.yellow);
+        continue;
+      }
+      logLine('DASH', `Cannot bind ${host}:${port}: ${err.message}`, C.red);
+      if (err.code === 'EACCES') break;
+    }
+  }
+  recordError('DASHBOARD_SERVER', lastErr || new Error('Dashboard failed to start'));
+  return { ok: false, error: lastErr?.message || 'No free port found', url: '' };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -6401,7 +6593,7 @@ function createDashboardServer() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function printBanner() {
-  const dashUrl = `http://${settings.dashboard.host}:${settings.dashboard.port}`;
+  const dashUrl = currentDashboardUrl();
   console.log(`\n${C.cyan}╔══════════════════════════════════════════════════════════════╗${C.reset}`);
   console.log(`${C.cyan}║${C.reset}  ${C.bold}${C.blue}${APP_NAME}${C.reset}  ${C.purple}• ${APP_EDITION}${C.reset}`);
   console.log(`${C.cyan}╠══════════════════════════════════════════════════════════════╣${C.reset}`);
@@ -6470,6 +6662,26 @@ async function runSelfTest() {
   check('Legacy auth endpoints removed', [403, 404].includes(loginGone.status));
   const csrfBlocked = await fetch(`http://127.0.0.1:${port}/api/backup`, { method: 'POST' });
   check('State-changing API without CSRF header rejected (403)', csrfBlocked.status === 403);
+  const hzRes = await fetch(`http://127.0.0.1:${port}/healthz`);
+  const hzData = await hzRes.json();
+  check('Dashboard /healthz returns ok', hzRes.status === 200 && hzData.ok === true && hzData.dashboard?.host === '127.0.0.1');
+  const badPair = await fetch(`http://127.0.0.1:${port}/api/wa/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'niazi-ui' }, body: JSON.stringify({ phone: '12' }) });
+  check('Invalid pairing phone rejected (400)', badPair.status === 400);
+  const badJson = await fetch(`http://127.0.0.1:${port}/api/wa/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'niazi-ui' }, body: '{bad json' });
+  check('Invalid JSON body rejected (400)', badJson.status === 400);
+  // Port fallback: occupy one port and verify the dashboard binds the next free port
+  const blocker = http.createServer();
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  const busyPort = blocker.address().port;
+  const savedPort = settings.dashboard.port;
+  settings.dashboard.port = busyPort;
+  const fallback = await startDashboardServer();
+  check('Dashboard falls back to next free port when busy', fallback.ok && fallback.port > busyPort);
+  if (dashboardServer) await new Promise((r) => dashboardServer.close(r));
+  dashboardServer = null;
+  dashboardServerUrl = '';
+  settings.dashboard.port = savedPort;
+  await new Promise((r) => blocker.close(r));
   check('Dashboard bound host is 127.0.0.1', settings.dashboard.host === '127.0.0.1');
   testServer.close();
 
@@ -6500,6 +6712,25 @@ function promptLine(question) {
   });
 }
 
+function getInitialPhone() {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--phone' || a === '--pair') {
+      const next = args[i + 1];
+      if (next && !next.startsWith('-')) {
+        const value = fmt.cleanPhone(next);
+        if (value.length >= 8) return value;
+      }
+    }
+    if (a.startsWith('--phone=') || a.startsWith('--pair=')) {
+      const value = fmt.cleanPhone(a.split('=')[1]);
+      if (value.length >= 8) return value;
+    }
+  }
+  return '';
+}
+
 async function main() {
   if (MODE_BACKUP) {
     flushAllSaves();
@@ -6513,18 +6744,15 @@ async function main() {
   }
 
   await probeExternalTools();
-  printBanner();
 
-  // Start HTTP Control Dashboard
-  if (settings.dashboard.enabled) {
-    dashboardServer = createDashboardServer();
-    dashboardServer.on('error', (err) => {
-      logLine('DASH', `Server error: ${err.message}`, C.red);
-      recordError('DASHBOARD_SERVER', err);
-    });
-    dashboardServer.listen(settings.dashboard.port, settings.dashboard.host, () => {
-      logLine('DASH', `Listening on http://${settings.dashboard.host}:${settings.dashboard.port}`, C.green);
-    });
+  // Start HTTP Control Dashboard FIRST so it opens automatically before WA login
+  const dashResult = await startDashboardServer();
+  printBanner();
+  if (dashResult.ok) {
+    logLine('DASH', `Dashboard ready: ${dashResult.url}`, C.green);
+    openDashboardInBrowser(dashResult.url);
+  } else {
+    logLine('DASH', `Dashboard start failed: ${dashResult.error}`, C.red);
   }
 
   // Graceful shutdown handlers
@@ -6550,7 +6778,16 @@ async function main() {
   }
 
   if (MODE_PAIR) {
-    const phone = await promptLine(`${C.cyan}Enter WhatsApp phone number with country code (e.g. 923001234567): ${C.reset}`);
+    let phone = getInitialPhone();
+    if (!phone && process.stdin.isTTY) {
+      phone = fmt.cleanPhone(await promptLine(`${C.cyan}WhatsApp number with country code (e.g. 923001234567): ${C.reset}`));
+    }
+    if (phone.length < 8 || phone.length > 15) {
+      logLine('PAIR', 'Valid phone number required. Example: node bot.js --pair 923001234567 (or pair from dashboard).', C.red);
+      if (!dashResult.ok) process.exitCode = 1;
+      return;
+    }
+    logLine('PAIR', `Requesting pairing code for +${phone}...`, C.cyan);
     await startWhatsApp({ requestPairingPhone: phone });
     return;
   }
