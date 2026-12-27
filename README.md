@@ -97,7 +97,7 @@ See `.env.example` for all supported variables. AI features reply in Roman Urdu,
 
 ## Music & Video
 
-`.play`, `.song`, `.music`, `.mp3`, `.audio`, `.video`, `.ytvideo`, `.mp4` search supported sources (YouTube via `yt-search`), show numbered results, let you pick a result, and send authorized media files. Downloads default to disabled (`media.authorizedDownload: false`) — enable only for content you own or have permission to download; otherwise official links and source information are returned. File size limits and unsupported sources are reported clearly.
+`.play`, `.song`, `.music`, `.mp3`, `.audio`, `.video`, `.ytvideo`, `.mp4` search supported sources (YouTube search is built into `bot.js` using native `fetch` — no third-party HTML/scraping library dependency), show numbered results, let you pick a result, and send authorized media files. Downloads default to disabled (`media.authorizedDownload: false`) — enable only for content you own or have permission to download; otherwise official links and source information are returned. File size limits and unsupported sources are reported clearly.
 
 ## Group Management
 

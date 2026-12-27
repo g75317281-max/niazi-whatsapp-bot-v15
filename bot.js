@@ -872,30 +872,82 @@ async function callAiProvider({ chatId, prompt, systemExtra = '', langHint = '' 
 // 7. MEDIA SEARCH & AUTHORIZED DOWNLOAD ENGINE
 // ─────────────────────────────────────────────────────────────────────────────
 
-let ytSearchMod = null;
-async function loadYtSearch() {
-  if (!ytSearchMod) {
-    const mod = await import('yt-search');
-    ytSearchMod = mod.default || mod;
-  }
-  return ytSearchMod;
-}
-
+// Built-in YouTube search using native fetch (no third-party scraping/HTML dependency).
 async function searchYouTube(query, limit = settings.media.searchLimit || 6) {
-  const yts = await loadYtSearch();
-  const result = await yts(query);
-  const videos = (result?.videos || []).slice(0, limit).map((v, idx) => ({
-    index: idx + 1,
-    videoId: v.videoId,
-    title: v.title,
-    author: v.author?.name || 'Unknown',
-    duration: v.timestamp || 'N/A',
-    seconds: v.seconds || 0,
-    views: v.views || 0,
-    ago: v.ago || '',
-    url: v.url,
-    thumbnail: v.thumbnail || '',
-  }));
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const res = await fetch('https://www.youtube.com/results?search_query=' + encodeURIComponent(q) + '&hl=en&gl=US', {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36',
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`YouTube search returned HTTP ${res.status}`);
+  const html = await res.text();
+  const marker = /ytInitialData\s*=\s*\{/.exec(html);
+  if (!marker) throw new Error('YouTube returned an unexpected page (no search results data).');
+  const start = html.indexOf('{', marker.index);
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let end = -1;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') { depth--; if (depth === 0) { end = i; break; } }
+  }
+  if (end < 0) throw new Error('YouTube results data was truncated.');
+  const data = JSON.parse(html.slice(start, end + 1));
+  const toSeconds = (t) => {
+    const parts = String(t || '').split(':').map(Number);
+    if (!parts.length || parts.some((n) => Number.isNaN(n))) return 0;
+    return parts.reduce((a, b) => a * 60 + b, 0);
+  };
+  const toViews = (t) => {
+    const m = String(t || '').replace(/,/g, '').match(/([\d.]+)\s*([KMB])?/i);
+    if (!m) return 0;
+    const mult = { k: 1e3, m: 1e6, b: 1e9 }[String(m[2] || '').toLowerCase()] || 1;
+    return Math.round(parseFloat(m[1]) * mult);
+  };
+  const videos = [];
+  const seen = new Set();
+  const stack = [data];
+  while (stack.length && videos.length < limit) {
+    const node = stack.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) stack.push(node[i]);
+      continue;
+    }
+    const r = node.videoRenderer;
+    if (r && r.videoId && !seen.has(r.videoId)) {
+      seen.add(r.videoId);
+      videos.push({
+        index: videos.length + 1,
+        videoId: r.videoId,
+        title: (r.title?.runs || []).map((x) => x.text).join('') || r.title?.simpleText || 'Untitled',
+        author: (r.ownerText?.runs || [])[0]?.text || (r.longBylineText?.runs || [])[0]?.text || 'Unknown',
+        duration: r.lengthText?.simpleText || 'N/A',
+        seconds: toSeconds(r.lengthText?.simpleText),
+        views: toViews(r.viewCountText?.simpleText || r.shortViewCountText?.simpleText),
+        ago: r.publishedTimeText?.simpleText || '',
+        url: 'https://www.youtube.com/watch?v=' + encodeURIComponent(r.videoId),
+        thumbnail: r.thumbnail?.thumbnails?.slice(-1)[0]?.url || `https://i.ytimg.com/vi/${r.videoId}/hqdefault.jpg`,
+      });
+    }
+    const keys = Object.keys(node);
+    for (let i = keys.length - 1; i >= 0; i--) {
+      if (keys[i] === 'videoRenderer') continue;
+      const v = node[keys[i]];
+      if (v && typeof v === 'object') stack.push(v);
+    }
+  }
   return videos;
 }
 
@@ -1541,7 +1593,7 @@ register({ name: 'ytinfo', category: 'Music & Video', desc: 'Fetch metadata for 
 } });
 
 register({ name: 'dlstatus', category: 'Music & Video', desc: 'Check media downloader & ffmpeg status', run: async () => fmt.cyan('Media Engine Status', [
-  fmt.kv('YouTube Search (yt-search)', 'Active (pure JS)'),
+  fmt.kv('YouTube Search (built-in)', 'Active (native fetch, no extra dependency)'),
   fmt.kv('yt-dlp Binary', envTools.ytdlp ? 'Installed' : 'Missing (pkg install python && pip install yt-dlp)'),
   fmt.kv('ffmpeg Binary', envTools.ffmpeg ? 'Installed' : 'Missing (pkg install ffmpeg)'),
   fmt.kv('Authorized Download', settings.media.authorizedDownload ? 'Enabled' : 'Disabled (safe link mode)'),
