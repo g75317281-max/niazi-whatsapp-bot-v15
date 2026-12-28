@@ -6,6 +6,8 @@ Single-file Node.js WhatsApp automation bot powered by **Baileys v7**, with phon
 - **Phone number pairing only:** The first startup asks for a full international number and requests a real code from Baileys. Existing registered sessions reconnect automatically. No QR login or QR generation is included.
 - **Local dashboard:** `http://127.0.0.1:8787` opens without a password. The HTTP server always binds to `127.0.0.1`; do not forward or proxy this port to untrusted networks.
 - **NIAZI NEBULA theme:** Midnight navy panels, cyan/blue/purple accents, responsive layouts, reduced-motion support, and live status highlights. Groups and profile-picture controls are available in the dashboard.
+- **Clean WhatsApp replies:** Commands use a compact NIAZI-branded message frame, with readable labels instead of oversized repeated borders.
+- **Group tools:** Use `.grouphelp` for paginated group-command descriptions. Admin tools require the sender to be a group admin and the bot to have the required WhatsApp admin role.
 - **Media:** `.music <query>` / `.video <query>` search and show source links. `.pick <number> audio|video` can send media only when authorized downloads are explicitly enabled and the content is yours or licensed for download. No bot can safely promise arbitrary copyrighted tracks.
 - **Diagnostics:** `.diagnose`, `.fixcheck`, `.repaircheck`, `.health`, `.errors`, `.logs`, `.dependencies`, and `.systeminfo`.
 - **Single-file JavaScript:** All bot code remains in `bot.js`; persistent settings/data are JSON.
@@ -27,6 +29,8 @@ node bot.js
 On first run, enter the WhatsApp number with country code using digits only (example `923001234567`). In WhatsApp, open **Linked devices → Link with phone number** and enter the pairing code shown in the terminal. The saved `session/` is restored on later starts; protect it like a password.
 
 To explicitly start pairing again, run `npm run pair`. To run only the local dashboard, use `npm run dashboard`; enter a number in its Pairing Code section to connect WhatsApp.
+
+For group command help, send `.grouphelp` in a chat; `.grouphelp 2` opens the next page. Examples include `.group`, `.rules`, `.welcome on`, `.antilink off`, `.tagall`, and `.poll Question | Option 1 | Option 2`. The `.welcome`, `.goodbye`, `.antilink`, `.antispam`, `.antiflood`, and `.antibadword` commands accept `on` or `off`; invalid options show usage instead of changing the setting. The bot must be a group admin for WhatsApp actions such as muting, changing the description, or removing members.
 
 ### Optional Media Tools
 ```bash

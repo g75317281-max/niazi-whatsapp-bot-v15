@@ -416,41 +416,44 @@ function recordError(context, err) {
 const C = {
   reset: '\x1b[0m',
   bold: '\x1b[1m',
-  cyan: '\x1b[36m',
-  blue: '\x1b[34m',
-  purple: '\x1b[35m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  red: '\x1b[31m',
-  gray: '\x1b[90m',
+  cyan: '\x1b[38;5;51m',
+  blue: '\x1b[38;5;39m',
+  purple: '\x1b[38;5;141m',
+  green: '\x1b[38;5;82m',
+  yellow: '\x1b[38;5;220m',
+  red: '\x1b[38;5;196m',
+  gray: '\x1b[38;5;245m',
 };
 
 const fmt = {
-  box(title, body, accent = '🔵') {
-    const lines = String(body || '').split('\n').map((l) => `│ ${l}`);
+  box(title, body, accent = '💠') {
+    const heading = String(title || 'NIAZI').replace(/\s+/g, ' ').trim().toUpperCase();
+    const shortHeading = heading.length > 21 ? `${heading.slice(0, 18)}...` : heading;
+    const lines = String(body ?? '').split(/\r?\n/).map((line) => line ? `│ ${line}` : '│');
+    const footerWidth = Math.max(30, Math.min(42, shortHeading.length + 24));
     return [
-      `╭━━━${accent} *${title.toUpperCase()}* ${accent}━━━╮`,
+      `╭─ ${accent} *NIAZI • ${shortHeading}* ─╮`,
       ...lines,
-      `╰━━━━━━━━━━━━━━━━━━━━━━━╯`,
+      `╰${'─'.repeat(footerWidth)}╯`,
     ].join('\n');
   },
   ok(title, body) {
-    return fmt.box(title, body, '🟢');
+    return fmt.box(title, body, '✅');
   },
   err(title, body) {
-    return fmt.box(title, body, '🔴');
+    return fmt.box(title, body, '⛔');
   },
   warn(title, body) {
-    return fmt.box(title, body, '🟡');
+    return fmt.box(title, body, '⚠️');
   },
   ai(title, body) {
-    return fmt.box(title, body, '🟣');
+    return fmt.box(title, body, '🤖');
   },
   cyan(title, body) {
-    return fmt.box(title, body, '💠');
+    return fmt.box(title, body, '✦');
   },
   kv(label, value) {
-    return `▸ *${label}:* ${value}`;
+    return `• *${label}:* ${value}`;
   },
   hr() {
     return '━━━━━━━━━━━━━━━━━━━━━━━';
@@ -1840,6 +1843,13 @@ const requireAdmin = (ctx) => {
   if (!ctx.isAdmin && !ctx.isOwner) return fmt.err('Admin Required', 'Only group admins or bot owner can run this command.');
   return null;
 };
+const parseToggle = (input, current) => {
+  if (input == null || input === '') return !current;
+  const value = String(input).toLowerCase();
+  if (value === 'on') return true;
+  if (value === 'off') return false;
+  return null;
+};
 
 register({ name: 'group', category: 'Group Management', desc: 'Show group status & moderation settings', perm: 'group', run: async (ctx) => {
   const err = requireGroup(ctx); if (err) return err;
@@ -1855,6 +1865,20 @@ register({ name: 'group', category: 'Group Management', desc: 'Show group status
     fmt.kv('Anti-BadWord', gc.antiBadWord ? 'ON' : 'OFF'),
     fmt.kv('Max Warnings', gc.maxWarnings),
   ].join('\n'));
+} });
+register({ name: 'grouphelp', category: 'Group Management', desc: 'List group commands with permissions and pages', usage: '.grouphelp [page]', perm: 'any', run: async (ctx) => {
+  const groupCommands = [...commands.values()].filter((command) => command.category === 'Group Management');
+  const pageSize = 10;
+  const pageCount = Math.max(1, Math.ceil(groupCommands.length / pageSize));
+  const requestedPage = Number.parseInt(ctx.args?.[0] || '1', 10);
+  if (!Number.isInteger(requestedPage) || requestedPage < 1 || requestedPage > pageCount) {
+    return fmt.warn('Group Help', `Choose a page from 1 to ${pageCount}. Example: .grouphelp 1`);
+  }
+  const pageCommands = groupCommands.slice((requestedPage - 1) * pageSize, requestedPage * pageSize);
+  const body = pageCommands.map((command) =>
+    `• *${settings.prefix}${command.name}* — ${command.desc} [${command.perm || 'any'}]`
+  ).join('\n');
+  return fmt.cyan(`GROUP COMMANDS ${requestedPage}/${pageCount}`, `${body}\n\nNext: .grouphelp ${requestedPage === pageCount ? 1 : requestedPage + 1}`);
 } });
 register({ name: 'ginfo', category: 'Group Management', desc: 'Show full group metadata', perm: 'group', run: async (ctx) => {
   const err = requireGroup(ctx); if (err) return err;
@@ -1872,7 +1896,9 @@ register({ name: 'ginfo', category: 'Group Management', desc: 'Show full group m
 register({ name: 'welcome', category: 'Group Management', desc: 'Toggle group welcome messages', usage: '.welcome <on|off>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
   const gc = getGroupConfig(ctx.chatId);
-  gc.welcome = (ctx.args[0] || '').toLowerCase() === 'on' ? true : (ctx.args[0] || '').toLowerCase() === 'off' ? false : !gc.welcome;
+  const enabled = parseToggle(ctx.args[0], gc.welcome);
+  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}welcome on\` or \`${settings.prefix}welcome off\`.`);
+  gc.welcome = enabled;
   scheduleSave('db', FILES.db, db);
   return fmt.ok('Welcome', `Welcome messages are now *${gc.welcome ? 'ON' : 'OFF'}*.`);
 } });
@@ -1886,7 +1912,9 @@ register({ name: 'setwelcome', category: 'Group Management', desc: 'Customize gr
 register({ name: 'goodbye', category: 'Group Management', desc: 'Toggle group goodbye messages', usage: '.goodbye <on|off>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
   const gc = getGroupConfig(ctx.chatId);
-  gc.goodbye = (ctx.args[0] || '').toLowerCase() === 'on' ? true : (ctx.args[0] || '').toLowerCase() === 'off' ? false : !gc.goodbye;
+  const enabled = parseToggle(ctx.args[0], gc.goodbye);
+  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}goodbye on\` or \`${settings.prefix}goodbye off\`.`);
+  gc.goodbye = enabled;
   scheduleSave('db', FILES.db, db);
   return fmt.ok('Goodbye', `Goodbye messages are now *${gc.goodbye ? 'ON' : 'OFF'}*.`);
 } });
@@ -1990,7 +2018,7 @@ register({ name: 'demote', category: 'Group Management', desc: 'Demote admin to 
 } });
 register({ name: 'poll', category: 'Group Management', desc: 'Create WhatsApp poll', usage: '.poll Question | Opt1 | Opt2 | Opt3', perm: 'group', run: async (ctx) => {
   const err = requireGroup(ctx); if (err) return err;
-  const parts = ctx.text.split('|').map((s) => s.trim()).filter(Boolean);
+  const parts = String(ctx.text || '').split('|').map((s) => s.trim()).filter(Boolean);
   if (parts.length < 3) return fmt.warn('Usage', 'Example: `.poll Chai ya Coffee? | Chai | Coffee | Juice`');
   const [name, ...values] = parts;
   return { poll: { name: name.slice(0, 255), values: values.slice(0, 12), selectableCount: 1 }, text: fmt.ok('Poll Created', name) };
@@ -2020,28 +2048,36 @@ register({ name: 'announce', category: 'Group Management', desc: 'Post formatted
 register({ name: 'antilink', category: 'Group Management', desc: 'Toggle group link filtering', usage: '.antilink <on|off>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
   const gc = getGroupConfig(ctx.chatId);
-  gc.antiLink = ctx.args[0] === 'on' ? true : ctx.args[0] === 'off' ? false : !gc.antiLink;
+  const enabled = parseToggle(ctx.args[0], gc.antiLink);
+  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}antilink on\` or \`${settings.prefix}antilink off\`.`);
+  gc.antiLink = enabled;
   scheduleSave('db', FILES.db, db);
   return fmt.ok('Anti-Link', `Anti-Link filter is now *${gc.antiLink ? 'ON' : 'OFF'}*.`);
 } });
 register({ name: 'antispam', category: 'Group Management', desc: 'Toggle anti-spam protection', usage: '.antispam <on|off>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
   const gc = getGroupConfig(ctx.chatId);
-  gc.antiSpam = ctx.args[0] === 'on' ? true : ctx.args[0] === 'off' ? false : !gc.antiSpam;
+  const enabled = parseToggle(ctx.args[0], gc.antiSpam);
+  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}antispam on\` or \`${settings.prefix}antispam off\`.`);
+  gc.antiSpam = enabled;
   scheduleSave('db', FILES.db, db);
   return fmt.ok('Anti-Spam', `Anti-Spam protection is now *${gc.antiSpam ? 'ON' : 'OFF'}*.`);
 } });
 register({ name: 'antiflood', category: 'Group Management', desc: 'Toggle flood rate limiting', usage: '.antiflood <on|off>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
   const gc = getGroupConfig(ctx.chatId);
-  gc.antiFlood = ctx.args[0] === 'on' ? true : ctx.args[0] === 'off' ? false : !gc.antiFlood;
+  const enabled = parseToggle(ctx.args[0], gc.antiFlood);
+  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}antiflood on\` or \`${settings.prefix}antiflood off\`.`);
+  gc.antiFlood = enabled;
   scheduleSave('db', FILES.db, db);
   return fmt.ok('Anti-Flood', `Anti-Flood protection is now *${gc.antiFlood ? 'ON' : 'OFF'}*.`);
 } });
 register({ name: 'antibadword', category: 'Group Management', desc: 'Toggle bad-word filter', usage: '.antibadword <on|off>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
   const gc = getGroupConfig(ctx.chatId);
-  gc.antiBadWord = ctx.args[0] === 'on' ? true : ctx.args[0] === 'off' ? false : !gc.antiBadWord;
+  const enabled = parseToggle(ctx.args[0], gc.antiBadWord);
+  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}antibadword on\` or \`${settings.prefix}antibadword off\`.`);
+  gc.antiBadWord = enabled;
   scheduleSave('db', FILES.db, db);
   return fmt.ok('Bad-Word Filter', `Status: *${gc.antiBadWord ? 'ON' : 'OFF'}*.`);
 } });
@@ -2098,6 +2134,7 @@ register({ name: 'subject', category: 'Group Management', desc: 'Change group na
 } });
 register({ name: 'desc', category: 'Group Management', desc: 'Change group description', usage: '.desc <text>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
+  if (!ctx.text) return fmt.warn('Usage', `Example: \`${settings.prefix}desc Group rules and purpose\`.`);
   await ctx.sock.groupUpdateDescription(ctx.chatId, ctx.text.slice(0, 2048));
   return fmt.ok('Description Updated', 'Group description saved.');
 } });
@@ -5367,6 +5404,7 @@ async function runSelfTest() {
   };
 
   check('Command count >= 800', commands.size >= 800, `Registered: ${commands.size} unique primary commands`);
+  check('Every registered command has a handler', [...commands.values()].every((command) => typeof command.run === 'function'));
   check('Zero duplicate commands', commands.size === [...categories.values()].flat().length, `Categories sum: ${[...categories.values()].flat().length}`);
   check('VV1–VV100 all registered', Array.from({ length: 100 }, (_, i) => commands.has(`vv${i + 1}`)).every(Boolean));
   check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','sticker','toimg','weather','translate','ai','group','welcome','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
@@ -5390,6 +5428,24 @@ async function runSelfTest() {
     const ok = Boolean(out && (typeof out === 'string' ? out.length > 0 : (out.text || '').length > 0));
     check(`Command .${cmdName}`, ok);
   }
+
+  const groupHelp = await commands.get('grouphelp').run({ ...baseCtx, commandName: 'grouphelp', text: '', args: [] });
+  check('Group command help renders', typeof groupHelp === 'string' && groupHelp.includes('.grouphelp 2'));
+  const testGroupId = `selftest-${process.pid}`;
+  const testGroupCtx = { ...baseCtx, chatId: testGroupId, isGroup: true, text: '', args: [] };
+  const testGroup = getGroupConfig(testGroupId);
+  const originalGroupConfig = structuredClone(testGroup);
+  for (const name of ['welcome', 'goodbye', 'antilink', 'antispam', 'antiflood', 'antibadword']) {
+    const out = await commands.get(name).run({ ...testGroupCtx, commandName: name, text: 'maybe', args: ['maybe'] });
+    check(`.${name} rejects invalid toggle without changing setting`, out.includes('Use') && JSON.stringify(testGroup) === JSON.stringify(originalGroupConfig));
+  }
+  const descUsage = await commands.get('desc').run({ ...testGroupCtx, commandName: 'desc' });
+  check('.desc missing text shows usage', typeof descUsage === 'string' && descUsage.includes('Example:'));
+  const pollUsage = await commands.get('poll').run({ ...testGroupCtx, commandName: 'poll' });
+  check('.poll missing text shows usage', typeof pollUsage === 'string' && pollUsage.includes('Example:'));
+  delete db.groups[testGroupId];
+  const themedReply = fmt.ok('Test', 'Readable reply');
+  check('WhatsApp reply uses compact branded frame', themedReply.includes('NIAZI • TEST') && themedReply.includes('Readable reply') && themedReply.includes('╮'));
 
   // Verify dashboard and provider secrets are not exposed
   const safe = getSafeSettings();
