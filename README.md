@@ -8,7 +8,8 @@ Single-file Node.js WhatsApp automation bot powered by **Baileys v7**, with phon
 - **NIAZI NEBULA theme:** Midnight navy panels, cyan/blue/purple accents, responsive layouts, reduced-motion support, and live status highlights. Groups and profile-picture controls are available in the dashboard.
 - **Clean WhatsApp replies:** Commands use a compact NIAZI-branded message frame, with readable labels instead of oversized repeated borders.
 - **Group tools:** Use `.grouphelp` for paginated group-command descriptions. Admin tools require the sender to be a group admin and the bot to have the required WhatsApp admin role.
-- **Media:** `.music <query>` / `.video <query>` search and show source links. `.pick <number> audio|video` can send media only when authorized downloads are explicitly enabled and the content is yours or licensed for download. No bot can safely promise arbitrary copyrighted tracks.
+- **Fast media flow:** `.music <query>` / `.video <query>` searches; repeated searches reuse a short-lived in-memory cache and WhatsApp shows a composing indicator while it works. Downloads request up to four concurrent media fragments where the source supports it. `.music <query> --i-own-it` or `.video <query> --i-own-it` sends the first result in one command only when authorized downloads are enabled and the content is yours or licensed. `.pick <number> ... --i-own-it` is optional if selecting another result. Speed still depends on the network and YouTube/yt-dlp response time.
+- **Group tools:** `.groupstats` shows group/admin counts and moderation status; `.mywarns` checks your warning count. New groups use the cleaner NIAZI welcome/goodbye style; existing custom templates are preserved.
 - **Diagnostics:** `.diagnose`, `.fixcheck`, `.repaircheck`, `.health`, `.errors`, `.logs`, `.dependencies`, and `.systeminfo`.
 - **Single-file JavaScript:** All bot code remains in `bot.js`; persistent settings/data are JSON.
 - **Termux:** Node.js 20+ and npm dependencies; optional `ffmpeg` and `yt-dlp` features require separate installation.
@@ -30,7 +31,9 @@ On first run, enter the WhatsApp number with country code using digits only (exa
 
 To explicitly start pairing again, run `npm run pair`. To run only the local dashboard, use `npm run dashboard`; enter a number in its Pairing Code section to connect WhatsApp.
 
-For group command help, send `.grouphelp` in a chat; `.grouphelp 2` opens the next page. Examples include `.group`, `.rules`, `.welcome on`, `.antilink off`, `.tagall`, and `.poll Question | Option 1 | Option 2`. The `.welcome`, `.goodbye`, `.antilink`, `.antispam`, `.antiflood`, and `.antibadword` commands accept `on` or `off`; invalid options show usage instead of changing the setting. The bot must be a group admin for WhatsApp actions such as muting, changing the description, or removing members.
+For group command help, send `.grouphelp` in a chat; `.grouphelp 2` opens the next page. Examples include `.group`, `.groupstats`, `.mywarns`, `.rules`, `.welcome on`, `.antilink off`, `.tagall`, and `.poll Question | Option 1 | Option 2`. The `.welcome`, `.goodbye`, `.antilink`, `.antispam`, `.antiflood`, and `.antibadword` commands accept `on` or `off`; invalid options show usage instead of changing the setting. The bot must be a group admin for WhatsApp actions such as muting, changing the description, or removing members.
+
+To find a track, use `.music <song name>`. For a one-command send of music you own or have permission to use, enable Authorized Media Download and run `.music <song name> --i-own-it`; you do not need `.pick` for the first result. Downloading requires `yt-dlp`, and transfer time depends on network/source speed. This does not enable unauthorized copyrighted downloads.
 
 ### Optional Media Tools
 ```bash

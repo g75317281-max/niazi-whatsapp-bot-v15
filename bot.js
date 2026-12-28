@@ -105,6 +105,11 @@ function writeJsonAtomic(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
+const DEFAULT_WELCOME_TEMPLATE = '╭─ ✦ *NIAZI • WELCOME* ─╮\n│ Assalam-o-Alaikum {user}\n│ Group: {group}\n│ Members: {count}\n│ Type .rules to see the group rules.\n╰────────────────────────╯';
+const DEFAULT_GOODBYE_TEMPLATE = '╭─ ✦ *NIAZI • GOODBYE* ─╮\n│ {user} left {group}\n│ Members remaining: {count}\n╰────────────────────────╯';
+const LEGACY_WELCOME_TEMPLATE = '╭━━━✦ *WELCOME* ✦━━━╮\n┃ 👋 Assalam-o-Alaikum {user}\n┃ 🏠 Group: {group}\n┃ 👥 Members: {count}\n┃ 📜 Type .rules for group rules\n╰━━━━━━━━━━━━━━━━━━╯';
+const LEGACY_GOODBYE_TEMPLATE = '╭━━━✦ *GOODBYE* ✦━━━╮\n┃ 👋 {user} left {group}\n┃ 👥 Remaining: {count}\n╰━━━━━━━━━━━━━━━━━━╯';
+
 function createDefaultSettings() {
   return {
     botName: 'NIAZI WHATSAPP BOT V15',
@@ -135,7 +140,7 @@ function createDefaultSettings() {
       maxAudioMB: 20,
       maxVideoMB: 50,
       defaultAudioBitrate: '128K',
-      searchLimit: 6,
+      searchLimit: 4,
     },
     moderation: {
       defaultWelcome: true,
@@ -145,8 +150,8 @@ function createDefaultSettings() {
       floodLimit: 6,
       floodWindowMs: 8000,
       maxWarnings: 3,
-      welcomeTemplate: '╭━━━✦ *WELCOME* ✦━━━╮\n┃ 👋 Assalam-o-Alaikum {user}\n┃ 🏠 Group: {group}\n┃ 👥 Members: {count}\n┃ 📜 Type .rules for group rules\n╰━━━━━━━━━━━━━━━━━━╯',
-      goodbyeTemplate: '╭━━━✦ *GOODBYE* ✦━━━╮\n┃ 👋 {user} left {group}\n┃ 👥 Remaining: {count}\n╰━━━━━━━━━━━━━━━━━━╯',
+      welcomeTemplate: DEFAULT_WELCOME_TEMPLATE,
+      goodbyeTemplate: DEFAULT_GOODBYE_TEMPLATE,
     },
     dashboard: {
       host: '127.0.0.1',
@@ -172,6 +177,19 @@ function mergeDeep(target, source) {
 const isFirstSettings = !fs.existsSync(FILES.settings);
 const settings = mergeDeep(createDefaultSettings(), readJsonSafe(FILES.settings, {}));
 settings.dashboard.host = '127.0.0.1';
+let settingsMigrated = false;
+if (settings.moderation.welcomeTemplate === LEGACY_WELCOME_TEMPLATE) {
+  settings.moderation.welcomeTemplate = DEFAULT_WELCOME_TEMPLATE;
+  settingsMigrated = true;
+}
+if (settings.moderation.goodbyeTemplate === LEGACY_GOODBYE_TEMPLATE) {
+  settings.moderation.goodbyeTemplate = DEFAULT_GOODBYE_TEMPLATE;
+  settingsMigrated = true;
+}
+if (settings.media.searchLimit === 6) {
+  settings.media.searchLimit = 4;
+  settingsMigrated = true;
+}
 if (process.env.DASHBOARD_PORT && Number.isFinite(Number(process.env.DASHBOARD_PORT))) {
   settings.dashboard.port = Number(process.env.DASHBOARD_PORT);
 }
@@ -188,6 +206,8 @@ if (isFirstSettings) {
   delete settings.dashboard.username;
   delete settings.dashboard.passwordHash;
   delete settings.dashboard.sessionSecret;
+  writeJsonAtomic(FILES.settings, settings);
+} else if (settingsMigrated) {
   writeJsonAtomic(FILES.settings, settings);
 }
 
@@ -224,6 +244,19 @@ function createDefaultDb() {
 }
 
 const db = mergeDeep(createDefaultDb(), readJsonSafe(FILES.db, {}));
+let groupTemplatesMigrated = false;
+for (const groupConfig of Object.values(db.groups || {})) {
+  if (!groupConfig || typeof groupConfig !== 'object') continue;
+  if (groupConfig.welcomeText === LEGACY_WELCOME_TEMPLATE) {
+    groupConfig.welcomeText = DEFAULT_WELCOME_TEMPLATE;
+    groupTemplatesMigrated = true;
+  }
+  if (groupConfig.goodbyeText === LEGACY_GOODBYE_TEMPLATE) {
+    groupConfig.goodbyeText = DEFAULT_GOODBYE_TEMPLATE;
+    groupTemplatesMigrated = true;
+  }
+}
+if (groupTemplatesMigrated) writeJsonAtomic(FILES.db, db);
 const aiMemory = readJsonSafe(FILES.aiMemory, {});
 
 // 100 pre-seeded, distinct, genuinely useful .vv1–.vv100 quick-response commands
@@ -892,6 +925,9 @@ async function callAiProvider({ chatId, prompt, systemExtra = '', langHint = '' 
 // ─────────────────────────────────────────────────────────────────────────────
 
 let ytSearchMod = null;
+const mediaSearchCache = new Map();
+const MEDIA_SEARCH_CACHE_TTL = 3 * 60 * 1000;
+const MEDIA_SEARCH_CACHE_SIZE = 80;
 async function loadYtSearch() {
   if (!ytSearchMod) {
     const mod = await import('yt-search');
@@ -900,11 +936,18 @@ async function loadYtSearch() {
   return ytSearchMod;
 }
 
-async function searchYouTube(query, limit = settings.media.searchLimit || 6) {
+async function searchYouTube(query, limit = settings.media.searchLimit || 4) {
+  const normalizedQuery = String(query || '').trim().replace(/\s+/g, ' ');
+  if (!normalizedQuery) return [];
+  const cacheKey = normalizedQuery.toLocaleLowerCase();
+  const cached = mediaSearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < MEDIA_SEARCH_CACHE_TTL) {
+    return cached.videos.slice(0, limit).map((video, index) => ({ ...video, index: index + 1 }));
+  }
+  if (cached) mediaSearchCache.delete(cacheKey);
   const yts = await loadYtSearch();
-  const result = await yts(query);
-  const videos = (result?.videos || []).slice(0, limit).map((v, idx) => ({
-    index: idx + 1,
+  const result = await yts(normalizedQuery);
+  const videos = (result?.videos || []).map((v) => ({
     videoId: v.videoId,
     title: v.title,
     author: v.author?.name || 'Unknown',
@@ -915,7 +958,14 @@ async function searchYouTube(query, limit = settings.media.searchLimit || 6) {
     url: v.url,
     thumbnail: v.thumbnail || '',
   }));
-  return videos;
+  if (videos.length) {
+    mediaSearchCache.set(cacheKey, { at: Date.now(), videos });
+    if (mediaSearchCache.size > MEDIA_SEARCH_CACHE_SIZE) {
+      const oldestKey = mediaSearchCache.keys().next().value;
+      if (oldestKey) mediaSearchCache.delete(oldestKey);
+    }
+  }
+  return videos.slice(0, limit).map((video, index) => ({ ...video, index: index + 1 }));
 }
 
 function formatMediaResults(query, items, kind = 'music') {
@@ -926,13 +976,30 @@ function formatMediaResults(query, items, kind = 'music') {
     `   🔗 ${v.url}`
   )).join('\n\n');
   const note = settings.media.authorizedDownload && envTools.ytdlp
-    ? `Send an authorized file with \`.pick <num> ${kind === 'video' ? 'video' : 'audio'} --i-own-it\`. Or use \`.${kind === 'video' ? 'video' : 'music'} <query> --i-own-it\` to send the first result.`
+    ? `Quick send: \`.${kind === 'video' ? 'video' : 'music'} <query> --i-own-it\` sends the first result you have permission to use. To choose another result: \`.pick <num> ${kind === 'video' ? 'video' : 'audio'} --i-own-it\`.`
     : `Direct download is ${!settings.media.authorizedDownload ? 'disabled until authorized in settings' : 'unavailable (install yt-dlp)'}. Official links shown above.`;
   return fmt.cyan(`${icon} ${kind.toUpperCase()} RESULTS`, `Query: *${query}*\n\n${rows}\n\n${fmt.hr()}\nℹ️ ${note}`);
 }
 
 function hasMediaRightsConfirmation(ctx) {
   return Array.isArray(ctx.args) && ctx.args.includes('--i-own-it');
+}
+
+function getMediaSearchQuery(args) {
+  return (args || []).filter((arg) => arg !== '--i-own-it').join(' ').trim();
+}
+
+function buildYtDlpArgs(videoUrl, kind, outputTemplate) {
+  const common = ['--no-playlist', '--concurrent-fragments', '4', '-o', outputTemplate];
+  if (kind === 'video') {
+    const maxMB = settings.media.maxVideoMB || 50;
+    return ['-f', `best[ext=mp4][filesize<${maxMB}M]/best[ext=mp4]/worst`, ...common, videoUrl];
+  }
+  const audioArgs = ['-f', 'bestaudio/best'];
+  if (envTools.ffmpeg) {
+    audioArgs.push('-x', '--audio-format', 'mp3', '--audio-quality', settings.media.defaultAudioBitrate || '128K');
+  }
+  return [...audioArgs, ...common, videoUrl];
 }
 
 async function downloadAuthorizedMedia(videoUrl, kind = 'audio') {
@@ -957,9 +1024,7 @@ async function downloadAuthorizedMedia(videoUrl, kind = 'audio') {
   const safeId = crypto.randomBytes(6).toString('hex');
   const maxMB = kind === 'video' ? (settings.media.maxVideoMB || 50) : (settings.media.maxAudioMB || 20);
   const outTpl = path.join(DIRS.downloads, `niazi-${safeId}.%(ext)s`);
-  const args = kind === 'video'
-    ? ['-f', 'best[ext=mp4][filesize<' + maxMB + 'M]/best[ext=mp4]/worst', '--no-playlist', '-o', outTpl, videoUrl]
-    : ['-f', 'bestaudio/best', '--no-playlist', ...(envTools.ffmpeg ? ['-x', '--audio-format', 'mp3', '--audio-quality', settings.media.defaultAudioBitrate || '128K'] : []), '-o', outTpl, videoUrl];
+  const args = buildYtDlpArgs(videoUrl, kind, outTpl);
   await execFileAsync('yt-dlp', args, { timeout: 120000 });
   const match = fs.readdirSync(DIRS.downloads).find((f) => f.startsWith(`niazi-${safeId}.`));
   if (!match) return { ok: false, reason: 'Downloaded file was not found.' };
@@ -1564,7 +1629,7 @@ register({ name: 'exportcmds', category: 'Custom Commands', desc: 'Count and exp
 async function handleMediaSearch(ctx, kind = 'music') {
   const args = [...(ctx.args || [])];
   const sendAuthorized = hasMediaRightsConfirmation(ctx);
-  const query = args.filter((arg) => arg !== '--i-own-it').join(' ').trim() || (sendAuthorized ? '' : ctx.text);
+  const query = getMediaSearchQuery(args);
   if (!query) return fmt.warn('Usage', `Example: \`.${kind === 'video' ? 'video' : 'play'} Pasoori\``);
   try {
     const items = await searchYouTube(query, settings.media.searchLimit || 6);
@@ -1582,9 +1647,9 @@ async function handleMediaSearch(ctx, kind = 'music') {
   }
 }
 
-register({ name: 'play', category: 'Music & Video', desc: 'Search tracks, or send an authorized first result', usage: '.play <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
+register({ name: 'play', category: 'Music & Video', desc: 'Search tracks; optionally send first result you own/license', usage: '.play <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'song', category: 'Music & Video', desc: 'Find song details and official links', usage: '.song <song name>', run: (ctx) => handleMediaSearch(ctx, 'music') });
-register({ name: 'music', category: 'Music & Video', desc: 'Search audio, or send an authorized first result', usage: '.music <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
+register({ name: 'music', category: 'Music & Video', desc: 'Search audio; optionally send first result you own/license', usage: '.music <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'mp3', category: 'Music & Video', desc: 'Search audio for authorized MP3 fetch', usage: '.mp3 <song name>', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'audio', category: 'Music & Video', desc: 'Search audio results', usage: '.audio <query>', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'video', category: 'Music & Video', desc: 'Search videos, or send an authorized first result', usage: '.video <video name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'video') });
@@ -1878,6 +1943,28 @@ register({ name: 'group', category: 'Group Management', desc: 'Show group status
     fmt.kv('Anti-BadWord', gc.antiBadWord ? 'ON' : 'OFF'),
     fmt.kv('Max Warnings', gc.maxWarnings),
   ].join('\n'));
+} });
+register({ name: 'groupstats', category: 'Group Management', desc: 'Show group member, admin, and moderation statistics', perm: 'group', run: async (ctx) => {
+  const err = requireGroup(ctx); if (err) return err;
+  const meta = ctx.groupMeta;
+  if (!meta) return fmt.warn('Group Stats', 'Could not load group details. Try again when WhatsApp is connected.');
+  const participants = meta.participants || [];
+  const warningCount = Object.values(db.warns[ctx.chatId] || {}).reduce((sum, count) => sum + (Number(count) || 0), 0);
+  const gc = getGroupConfig(ctx.chatId);
+  return fmt.cyan('GROUP STATS', [
+    fmt.kv('Group', meta.subject || 'Group'),
+    fmt.kv('Members', participants.length),
+    fmt.kv('Admins', participants.filter((participant) => participant.admin).length),
+    fmt.kv('Active Warnings', warningCount),
+    fmt.kv('Welcome / Goodbye', `${gc.welcome ? 'ON' : 'OFF'} / ${gc.goodbye ? 'ON' : 'OFF'}`),
+    fmt.kv('Link Filter / Flood Guard', `${gc.antiLink ? 'ON' : 'OFF'} / ${gc.antiFlood && gc.antiSpam ? 'ON' : 'OFF'}`),
+  ].join('\n'));
+} });
+register({ name: 'mywarns', category: 'Group Management', desc: 'Check your own warning count in this group', perm: 'group', run: async (ctx) => {
+  const err = requireGroup(ctx); if (err) return err;
+  const count = db.warns[ctx.chatId]?.[ctx.senderId] || 0;
+  const limit = getGroupConfig(ctx.chatId).maxWarnings || settings.moderation.maxWarnings;
+  return fmt.cyan('YOUR GROUP WARNINGS', `Warnings: *${count}/${limit}*\n${count ? 'Please follow the group rules to avoid further action.' : 'No active warnings.'}`);
 } });
 register({ name: 'grouphelp', category: 'Group Management', desc: 'List group commands with permissions and pages', usage: '.grouphelp [page]', perm: 'any', run: async (ctx) => {
   const groupCommands = [...commands.values()].filter((command) => command.category === 'Group Management');
@@ -4038,6 +4125,10 @@ async function handleIncomingMessage(sock, msg) {
     }
 
     try {
+      const mediaCommand = ['play', 'song', 'music', 'mp3', 'audio', 'video', 'ytvideo', 'mp4', 'ytsearch', 'pick'].includes(cmd.name);
+      if (mediaCommand && typeof sock.sendPresenceUpdate === 'function') {
+        try { await sock.sendPresenceUpdate('composing', chatId); } catch {}
+      }
       const output = await cmd.run(ctx);
       db.stats.commandsRun++;
       db.stats.commandHits[cmd.name] = (db.stats.commandHits[cmd.name] || 0) + 1;
@@ -4047,6 +4138,10 @@ async function handleIncomingMessage(sock, msg) {
     } catch (err) {
       recordError(`CMD:${cmd.name}`, err);
       await sendFormattedReply(sock, chatId, msg, fmt.err('Command Error', `Failed executing \`.${cmd.name}\`: ${err.message}`));
+    } finally {
+      if (['play', 'song', 'music', 'mp3', 'audio', 'video', 'ytvideo', 'mp4', 'ytsearch', 'pick'].includes(cmd.name) && typeof sock.sendPresenceUpdate === 'function') {
+        try { await sock.sendPresenceUpdate('paused', chatId); } catch {}
+      }
     }
     return;
   }
@@ -5454,10 +5549,13 @@ async function runSelfTest() {
   };
 
   check('Command count >= 800', commands.size >= 800, `Registered: ${commands.size} unique primary commands`);
+  const defaultSettings = createDefaultSettings();
+  check('Default group welcome theme is NIAZI branded', defaultSettings.moderation.welcomeTemplate.includes('NIAZI • WELCOME') && defaultSettings.moderation.welcomeTemplate.includes('╰─'));
+  check('Default music result count is compact', defaultSettings.media.searchLimit === 4);
   check('Every registered command has a handler', [...commands.values()].every((command) => typeof command.run === 'function'));
   check('Zero duplicate commands', commands.size === [...categories.values()].flat().length, `Categories sum: ${[...categories.values()].flat().length}`);
   check('VV1–VV100 all registered', Array.from({ length: 100 }, (_, i) => commands.has(`vv${i + 1}`)).every(Boolean));
-  check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','sticker','toimg','weather','translate','ai','group','welcome','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
+  check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','sticker','toimg','weather','translate','ai','group','groupstats','mywarns','welcome','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
 
   const mathRes = safeEvalMath('(25 + 15) * 3 ^ 2');
   check('Safe math parser', mathRes === 360, `Result: ${mathRes}`);
@@ -5481,6 +5579,50 @@ async function runSelfTest() {
 
   const groupHelp = await commands.get('grouphelp').run({ ...baseCtx, commandName: 'grouphelp', text: '', args: [] });
   check('Group command help renders', typeof groupHelp === 'string' && groupHelp.includes('.grouphelp 2'));
+  const groupCtx = {
+    ...baseCtx,
+    chatId: `selftest-${process.pid}`,
+    senderId: 'selftest-user',
+    isGroup: true,
+    groupMeta: { subject: 'Test Group', participants: [{ id: 'admin@s.whatsapp.net', admin: 'admin' }, { id: 'member@s.whatsapp.net' }] },
+    text: '',
+    args: [],
+  };
+  const groupStats = await commands.get('groupstats').run(groupCtx);
+  const myWarnings = await commands.get('mywarns').run(groupCtx);
+  check('Group stats report members and admins', groupStats.includes('Members') && groupStats.includes('Admins'));
+  check('My warnings shows group warning status', myWarnings.includes('Warnings:'));
+  delete db.groups[groupCtx.chatId];
+  check('One-step authorized music syntax parses song query', getMediaSearchQuery(['Song', 'Name', '--i-own-it']) === 'Song Name');
+  const mediaArgs = buildYtDlpArgs('https://youtube.com/watch?v=test', 'audio', '/tmp/test.%(ext)s');
+  check('Media downloader enables four concurrent fragments', mediaArgs[mediaArgs.indexOf('--concurrent-fragments') + 1] === '4');
+  const priorMediaAuthorization = settings.media.authorizedDownload;
+  const priorYtdlpAvailability = envTools.ytdlp;
+  settings.media.authorizedDownload = true;
+  envTools.ytdlp = true;
+  const quickSendHelp = formatMediaResults('Song Name', [], 'music');
+  check('Music results show the one-step send command', quickSendHelp.includes('.music <query> --i-own-it'));
+  settings.media.authorizedDownload = priorMediaAuthorization;
+  envTools.ytdlp = priorYtdlpAvailability;
+  const priorYtSearch = ytSearchMod;
+  const cacheKey = 'niazi self-test cache';
+  mediaSearchCache.delete(cacheKey);
+  let fakeSearchCount = 0;
+  ytSearchMod = async () => {
+    fakeSearchCount++;
+    return { videos: [
+      { videoId: 'one', title: 'First', author: { name: 'Artist' }, timestamp: '1:00', seconds: 60, views: 10, url: 'https://youtube.com/watch?v=one' },
+      { videoId: 'two', title: 'Second', author: { name: 'Artist' }, timestamp: '2:00', seconds: 120, views: 20, url: 'https://youtube.com/watch?v=two' },
+    ] };
+  };
+  try {
+    const firstSearch = await searchYouTube('Niazi self-test cache', 1);
+    const cachedSearch = await searchYouTube('Niazi self-test cache', 2);
+    check('Media search cache reuses and retains full result set', fakeSearchCount === 1 && firstSearch.length === 1 && cachedSearch.length === 2);
+  } finally {
+    ytSearchMod = priorYtSearch;
+    mediaSearchCache.delete(cacheKey);
+  }
   const testGroupId = `selftest-${process.pid}`;
   const testGroupCtx = { ...baseCtx, chatId: testGroupId, isGroup: true, text: '', args: [] };
   const testGroup = getGroupConfig(testGroupId);
