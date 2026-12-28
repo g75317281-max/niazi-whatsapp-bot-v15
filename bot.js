@@ -392,6 +392,19 @@ function getEffectiveAiKey() {
   return (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || settings.ai.apiKey || '').trim();
 }
 
+function clearSessionFiles(sessionDir = DIRS.session) {
+  let entries;
+  try {
+    entries = fs.readdirSync(sessionDir);
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+    throw err;
+  }
+  for (const entry of entries) {
+    fs.rmSync(path.join(sessionDir, entry), { recursive: true, force: true });
+  }
+}
+
 function recordError(context, err) {
   const msg = err?.stack || err?.message || String(err);
   const entry = {
@@ -1947,10 +1960,17 @@ register({ name: 'warn', category: 'Group Management', desc: 'Warn a group membe
   scheduleSave('db', FILES.db, db);
   const reason = ctx.args.filter((a) => !a.startsWith('@')).join(' ') || 'Rule violation';
   let kicked = false;
+  let kickFailed = false;
   if (count >= maxW && ctx.isBotAdmin && ctx.sock) {
-    try { await ctx.sock.groupParticipantsUpdate(ctx.chatId, [target], 'remove'); kicked = true; delete db.warns[ctx.chatId][target]; } catch {}
+    try {
+      await ctx.sock.groupParticipantsUpdate(ctx.chatId, [target], 'remove');
+      kicked = true;
+      delete db.warns[ctx.chatId][target];
+      scheduleSave('db', FILES.db, db);
+    }
+    catch (err) { kickFailed = true; recordError('GROUP_AUTO_KICK', err); }
   }
-  return { mentions: [target], text: fmt.warn('WARNING ISSUED', `User: @${target.split('@')[0]}\nReason: ${reason}\nWarnings: *${count}/${maxW}*${kicked ? '\n🚨 Limit reached — member removed.' : ''}`) };
+  return { mentions: [target], text: fmt.warn('WARNING ISSUED', `User: @${target.split('@')[0]}\nReason: ${reason}\nWarnings: *${count}/${maxW}*${kicked ? '\n🚨 Limit reached — member removed.' : kickFailed ? '\n⚠️ Auto-remove failed; a group admin must review.' : ''}`) };
 } });
 register({ name: 'warns', category: 'Group Management', desc: 'Check warnings for user or group', perm: 'group', run: async (ctx) => {
   const err = requireGroup(ctx); if (err) return err;
@@ -3905,12 +3925,14 @@ async function handleIncomingMessage(sock, msg) {
       const botPart = groupMeta.participants.find((p) => baileys.jidNormalizedUser(p.id) === botJid);
       isAdmin = Boolean(senderPart?.admin);
       isBotAdmin = Boolean(botPart?.admin);
-    } catch {}
+    } catch (err) {
+      recordError('GROUP_METADATA', err);
+    }
 
     const gc = getGroupConfig(chatId);
 
     // Anti-link moderation (skip admins & owners)
-    if (gc.antiLink && !isAdmin && !isOwner && /https?:\/\/|chat\.whatsapp\.com|wa\.me/i.test(body)) {
+    if (groupMeta && gc.antiLink && !isAdmin && !isOwner && /https?:\/\/|chat\.whatsapp\.com|wa\.me/i.test(body)) {
       if (isBotAdmin) {
         try { await sock.sendMessage(chatId, { delete: msg.key }); } catch {}
       }
@@ -3919,7 +3941,7 @@ async function handleIncomingMessage(sock, msg) {
     }
 
     // Bad-word filter
-    if (gc.antiBadWord && !isAdmin && !isOwner) {
+    if (groupMeta && gc.antiBadWord && !isAdmin && !isOwner) {
       const list = db.badWords[chatId] || [];
       const low = body.toLowerCase();
       if (list.some((w) => w && low.includes(w))) {
@@ -3930,7 +3952,7 @@ async function handleIncomingMessage(sock, msg) {
     }
 
     // Anti-flood protection
-    if (gc.antiFlood && gc.antiSpam && !isAdmin && !isOwner && checkFlood(chatId, senderId)) {
+    if (groupMeta && gc.antiFlood && gc.antiSpam && !isAdmin && !isOwner && checkFlood(chatId, senderId)) {
       await sock.sendMessage(chatId, { text: fmt.warn('ANTI-FLOOD', `@${senderId.split('@')[0]}, please slow down!`), mentions: [senderId] });
       return;
     }
@@ -4090,6 +4112,10 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
     await loadWaDeps();
     const { state, saveCreds } = await baileys.useMultiFileAuthState(DIRS.session);
     const { version } = await baileys.fetchLatestBaileysVersion();
+    if (waState.manualStop) {
+      waState.starting = false;
+      return;
+    }
     logLine('WA', `Starting Baileys socket (WA Web v${version.join('.')})...`, C.blue);
 
     const sock = baileys.makeWASocket({
@@ -4110,6 +4136,7 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
     sock.ev.on('creds.update', saveCreds);
 
     sock.ev.on('connection.update', async (update) => {
+      if (waState.sock !== sock) return;
       const { connection, lastDisconnect } = update;
 
       if (connection === 'open') {
@@ -4161,6 +4188,7 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (waState.sock !== sock || waState.manualStop) return;
       if (type !== 'notify' && type !== 'append') return;
       for (const m of messages || []) {
         await handleIncomingMessage(sock, m).catch((e) => recordError('MSG_UPSERT', e));
@@ -4168,6 +4196,7 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
     });
 
     sock.ev.on('group-participants.update', async (ev) => {
+      if (waState.sock !== sock || waState.manualStop) return;
       await handleGroupParticipants(sock, ev);
     });
 
@@ -4183,6 +4212,7 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
         waState.pairingRequestPending = true;
         setTimeout(async () => {
           try {
+            if (waState.manualStop || waState.sock !== sock) return;
             const code = await sock.requestPairingCode(clean);
             waState.pairingCode = code;
             logLine('PAIR', `${C.purple}Pairing Code for +${clean}: ${C.bold}${code}${C.reset}`, C.purple);
@@ -4213,6 +4243,8 @@ async function stopWhatsApp() {
     try { waState.sock.end(undefined); } catch {}
     waState.sock = null;
   }
+  waState.starting = false;
+  waState.pairingRequestPending = false;
   waState.status = 'stopped';
   waState.pairingCode = '';
   logLine('WA', 'WhatsApp socket stopped.', C.yellow);
@@ -4225,21 +4257,34 @@ async function reconnectWhatsApp() {
 
 async function logoutWhatsApp() {
   waState.manualStop = true;
+  if (waState.reconnectTimer) { clearTimeout(waState.reconnectTimer); waState.reconnectTimer = null; }
+  waState.status = 'logging_out';
+  let remoteLogoutError = null;
   if (waState.sock) {
-    try { await waState.sock.logout(); } catch {}
-    try { waState.sock.end(undefined); } catch {}
+    try { await waState.sock.logout(); }
+    catch (err) { remoteLogoutError = err; recordError('WA_REMOTE_LOGOUT', err); }
+    try { waState.sock.end(undefined); }
+    catch (err) { recordError('WA_SOCKET_END', err); }
     waState.sock = null;
   }
   try {
-    for (const f of fs.readdirSync(DIRS.session)) {
-      fs.rmSync(path.join(DIRS.session, f), { recursive: true, force: true });
-    }
-  } catch {}
+    clearSessionFiles();
+  } catch (err) {
+    waState.status = 'logout_failed';
+    waState.lastError = `Could not clear the local WhatsApp session: ${err.message}`;
+    recordError('WA_SESSION_CLEANUP', err);
+    throw new Error(waState.lastError, { cause: err });
+  }
   waState.status = 'logged_out';
   waState.userPhone = '';
   waState.userName = '';
   waState.pairingCode = '';
-  logLine('WA', 'Logged out and cleared session directory.', C.yellow);
+  waState.pairingPhone = '';
+  waState.starting = false;
+  waState.pairingRequestPending = false;
+  waState.lastError = remoteLogoutError ? `Local session cleared, but remote logout failed: ${remoteLogoutError.message}` : '';
+  logLine('WA', remoteLogoutError ? `Local session cleared; remote logout request failed: ${remoteLogoutError.message}` : 'Logged out and cleared session directory.', C.yellow);
+  return { remoteLogoutError };
 }
 
 // Reminder scheduler tick (every 15s)
@@ -5183,8 +5228,13 @@ function createDashboardServer() {
         return sendJson(res, 200, { ok: true, message: 'WhatsApp reconnecting...' });
       }
       if (method === 'POST' && pathname === '/api/wa/logout') {
-        await logoutWhatsApp();
-        return sendJson(res, 200, { ok: true, message: 'Logged out and session cleared.' });
+        const result = await logoutWhatsApp();
+        return sendJson(res, 200, {
+          ok: true,
+          message: result.remoteLogoutError
+            ? `Local session cleared, but remote logout failed: ${result.remoteLogoutError.message}`
+            : 'Logged out and session cleared.',
+        });
       }
       if (method === 'POST' && pathname === '/api/wa/pair') {
         const body = await readJsonBody(req);
@@ -5446,6 +5496,25 @@ async function runSelfTest() {
   delete db.groups[testGroupId];
   const themedReply = fmt.ok('Test', 'Readable reply');
   check('WhatsApp reply uses compact branded frame', themedReply.includes('NIAZI • TEST') && themedReply.includes('Readable reply') && themedReply.includes('╮'));
+  const tempSessionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'niazi-session-cleanup-'));
+  try {
+    fs.writeFileSync(path.join(tempSessionDir, 'creds.json'), '{}');
+    fs.mkdirSync(path.join(tempSessionDir, 'keys'));
+    fs.writeFileSync(path.join(tempSessionDir, 'keys', 'key.json'), '{}');
+    clearSessionFiles(tempSessionDir);
+    check('Session cleanup removes nested files', fs.readdirSync(tempSessionDir).length === 0);
+    clearSessionFiles(path.join(tempSessionDir, 'missing-session'));
+    check('Session cleanup tolerates missing session directory', true);
+    const notDirectory = path.join(tempSessionDir, 'not-a-directory');
+    fs.writeFileSync(notDirectory, 'x');
+    let cleanupErrorSurfaced = false;
+    try { clearSessionFiles(notDirectory); } catch (err) { cleanupErrorSurfaced = err.code === 'ENOTDIR'; }
+    check('Session cleanup surfaces filesystem errors', cleanupErrorSurfaced);
+  } catch (err) {
+    check('Session cleanup handles filesystem operations', false, err.message);
+  } finally {
+    fs.rmSync(tempSessionDir, { recursive: true, force: true });
+  }
 
   // Verify dashboard and provider secrets are not exposed
   const safe = getSafeSettings();
