@@ -43,7 +43,7 @@ if (NODE_MAJOR < 20) {
 }
 
 const APP_NAME = 'NIAZI WHATSAPP BOT V15';
-const APP_EDITION = 'ULTRA MAX AI EDITION';
+const APP_EDITION = 'ULTRA MAX REBORN EDITION';
 const APP_VERSION = '15.0.0';
 const START_TIME = Date.now();
 
@@ -104,29 +104,7 @@ function writeJsonAtomic(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
-function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
-  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-function verifyPassword(password, storedHash) {
-  if (!storedHash || !storedHash.includes(':')) return false;
-  const [salt, keyHex] = storedHash.split(':');
-  if (!salt || !keyHex) return false;
-  const derived = crypto.scryptSync(String(password), salt, 64);
-  const keyBuf = Buffer.from(keyHex, 'hex');
-  if (derived.length !== keyBuf.length) return false;
-  return crypto.timingSafeEqual(derived, keyBuf);
-}
-
-let generatedBootstrapPassword = null;
-
 function createDefaultSettings() {
-  const envPass = process.env.DASHBOARD_PASSWORD;
-  const initialPass = envPass && envPass.length >= 6
-    ? envPass
-    : `Niazi-${crypto.randomBytes(4).toString('hex')}`;
-  if (!envPass) generatedBootstrapPassword = initialPass;
   return {
     botName: 'NIAZI WHATSAPP BOT V15',
     ownerName: 'NIAZI',
@@ -170,11 +148,9 @@ function createDefaultSettings() {
       goodbyeTemplate: '╭━━━✦ *GOODBYE* ✦━━━╮\n┃ 👋 {user} left {group}\n┃ 👥 Remaining: {count}\n╰━━━━━━━━━━━━━━━━━━╯',
     },
     dashboard: {
-      host: process.env.DASHBOARD_HOST || '127.0.0.1',
+      host: '127.0.0.1',
       port: Number(process.env.DASHBOARD_PORT || 8787),
-      username: process.env.DASHBOARD_USER || 'admin',
-      passwordHash: hashPassword(initialPass),
-      sessionSecret: crypto.randomBytes(32).toString('hex'),
+      passwordFree: true,
       enabled: true,
     },
   };
@@ -194,20 +170,24 @@ function mergeDeep(target, source) {
 
 const isFirstSettings = !fs.existsSync(FILES.settings);
 const settings = mergeDeep(createDefaultSettings(), readJsonSafe(FILES.settings, {}));
-if (!isFirstSettings) {
-  generatedBootstrapPassword = null;
-}
-if (process.env.DASHBOARD_HOST) settings.dashboard.host = process.env.DASHBOARD_HOST;
+settings.dashboard.host = '127.0.0.1';
 if (process.env.DASHBOARD_PORT && Number.isFinite(Number(process.env.DASHBOARD_PORT))) {
   settings.dashboard.port = Number(process.env.DASHBOARD_PORT);
 }
-if (process.env.DASHBOARD_USER) settings.dashboard.username = process.env.DASHBOARD_USER;
+if (!Number.isInteger(settings.dashboard.port) || settings.dashboard.port < 1 || settings.dashboard.port > 65535) {
+  settings.dashboard.port = 8787;
+}
 if (process.env.AI_BASE_URL) settings.ai.baseUrl = process.env.AI_BASE_URL;
 if (process.env.AI_MODEL) settings.ai.model = process.env.AI_MODEL;
 if (isFirstSettings) {
   writeJsonAtomic(FILES.settings, settings);
-} else if (process.env.DASHBOARD_PASSWORD && process.env.DASHBOARD_PASSWORD.length >= 6) {
-  settings.dashboard.passwordHash = hashPassword(process.env.DASHBOARD_PASSWORD);
+} else if (settings.dashboard.host !== '127.0.0.1' || settings.dashboard.passwordFree !== true || settings.dashboard.username || settings.dashboard.passwordHash || settings.dashboard.sessionSecret) {
+  settings.dashboard.host = '127.0.0.1';
+  settings.dashboard.passwordFree = true;
+  delete settings.dashboard.username;
+  delete settings.dashboard.passwordHash;
+  delete settings.dashboard.sessionSecret;
+  writeJsonAtomic(FILES.settings, settings);
 }
 
 function createDefaultDb() {
@@ -403,9 +383,7 @@ function getSafeSettings() {
   const clone = JSON.parse(JSON.stringify(settings));
   clone.ai.hasApiKey = Boolean(getEffectiveAiKey());
   clone.ai.apiKey = ''; // Never expose API keys
-  clone.dashboard.hasPassword = Boolean(settings.dashboard.passwordHash);
-  clone.dashboard.passwordHash = '';
-  clone.dashboard.sessionSecret = '';
+  clone.dashboard = { host: '127.0.0.1', port: settings.dashboard.port, enabled: settings.dashboard.enabled, passwordFree: true };
   return clone;
 }
 
@@ -1094,6 +1072,14 @@ register({ name: 'allmenu', category: 'Core & System', desc: 'Show full catalog 
 } });
 register({ name: 'help', category: 'Core & System', desc: 'Get help for the bot or a specific command', usage: '.help [command]', run: async (ctx) => {
   if (!ctx.text) return getMenuText();
+  if (ctx.text.trim().toLowerCase() === 'all') {
+    const sections = getAllMenuPages();
+    const page = Math.max(1, parseInt(ctx.args[1], 10) || 1);
+    const perPage = 3;
+    const totalPages = Math.ceil(sections.length / perPage);
+    const safePage = Math.min(page, totalPages);
+    return fmt.cyan(`ALL COMMANDS (${commands.size}) — Page ${safePage}/${totalPages}`, `${sections.slice((safePage - 1) * perPage, safePage * perPage).join('\n\n')}\n\nUse \`.help all ${safePage < totalPages ? safePage + 1 : 1}\` for next page.`);
+  }
   const cmd = resolveCommand(ctx.text.replace(/^\./, ''));
   if (!cmd) return fmt.warn('Not Found', `No command named \`${ctx.text}\`. Try \`.searchcmd ${ctx.text}\``);
   return fmt.cyan(`Help: .${cmd.name}`, [
@@ -1101,8 +1087,10 @@ register({ name: 'help', category: 'Core & System', desc: 'Get help for the bot 
     fmt.kv('Description', cmd.desc),
     fmt.kv('Usage', `\`${cmd.usage}\``),
     fmt.kv('Permission', cmd.perm),
-    fmt.kv('Status', cmd.status),
+    fmt.kv('Expected Result', cmd.status === 'active' ? 'Command runs and replies in this chat.' : `May need ${cmd.status.replaceAll('_', ' ')} support.`),
     fmt.kv('Aliases', cmd.aliases.length ? cmd.aliases.map((a) => `.${a}`).join(', ') : 'None'),
+    fmt.kv('Example', cmd.usage || `.${cmd.name}`),
+    fmt.kv('Troubleshooting', 'Check required input, permissions, and connection; see .errors for recent failures.'),
   ].join('\n'));
 } });
 register({ name: 'owner', category: 'Core & System', desc: 'Show bot owner details', run: async () => fmt.cyan('Bot Owner', [
@@ -1280,17 +1268,74 @@ register({ name: 'cmdinfo', category: 'Core & System', desc: 'Show metadata for 
   ].join('\n'));
 } });
 register({ name: 'version', category: 'Core & System', desc: 'Show version banner', run: async () => fmt.cyan('Version', `*${APP_NAME}*\n_${APP_EDITION}_\nBuild: \`v${APP_VERSION}\``) });
+register({ name: 'health', category: 'Core & System', desc: 'Show live bot and process health', run: async () => fmt.cyan('System Health', [
+  fmt.kv('WhatsApp', waState.status),
+  fmt.kv('Node.js', process.version),
+  fmt.kv('Memory', fmt.bytes(process.memoryUsage().rss)),
+  fmt.kv('Uptime', fmt.uptime()),
+  fmt.kv('Commands', commands.size),
+  fmt.kv('Dashboard', `http://127.0.0.1:${settings.dashboard.port}`),
+].join('\n')) });
+register({ name: 'systeminfo', category: 'Core & System', desc: 'Show safe runtime and platform details', run: async () => fmt.cyan('System Info', `Node ${process.version} • ${os.platform()} ${os.arch()} • ${os.cpus().length} CPU(s)\nMemory: ${fmt.bytes(os.totalmem())} total / ${fmt.bytes(os.freemem())} free\nProcess: ${fmt.bytes(process.memoryUsage().rss)} RSS`), perm: 'owner' });
+register({ name: 'errors', category: 'Core & System', desc: 'Show recent recorded application errors', run: async () => {
+  const recent = (db.errorLogs || []).slice(0, 10);
+  return fmt.cyan('Recent Errors', recent.length ? recent.map((e) => `${e.time || e.at || ''} ${e.context || e.source || 'ERROR'}: ${e.message || e.error || ''}`).join('\n') : 'No errors recorded.');
+} });
+register({ name: 'logs', category: 'Core & System', desc: 'Show recent diagnostic log entries', run: async () => {
+  try {
+    const lines = fs.readFileSync(FILES.errorLog, 'utf8').trim().split('\n').filter(Boolean).slice(-10);
+    return fmt.cyan('Recent Logs', lines.length ? lines.join('\n').slice(-3000) : 'No log entries.');
+  } catch (err) {
+    return fmt.err('Log Read Failed', err.message);
+  }
+} });
+register({ name: 'dependencies', category: 'Core & System', desc: 'Check required package resolution', run: async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(DIRS.root, 'package.json'), 'utf8'));
+  const lines = Object.keys(manifest.dependencies || {}).map((name) => {
+    try { return `✅ ${name} — ${import.meta.resolve(name)}`; } catch { return `❌ ${name} — missing`; }
+  });
+  return fmt.cyan('Dependencies', lines.join('\n') || 'No dependencies declared.');
+} });
+register({ name: 'fixcheck', category: 'Core & System', desc: 'Run lightweight runtime configuration checks', run: async () => {
+  let dataWritable = true;
+  try { fs.accessSync(DIRS.data, fs.constants.W_OK); } catch { dataWritable = false; }
+  const checks = [
+    ['Node.js 20+', Number(process.versions.node.split('.')[0]) >= 20],
+    ['Dashboard loopback', settings.dashboard.host === '127.0.0.1'],
+    ['Data directory writable', dataWritable],
+    ['Database initialized', Boolean(db && db.stats && db.groups)],
+    ['Command registry', commands.size > 0],
+  ];
+  return fmt.cyan('Repair Check', checks.map(([label, ok]) => `${ok ? '✅' : '❌'} ${label}`).join('\n'));
+} });
+register({ name: 'repaircheck', category: 'Core & System', desc: 'Alias for runtime repair checks', aliases: [], run: async () => resolveCommand('fixcheck').run({}) });
+register({ name: 'diagnose', category: 'Core & System', desc: 'Run system, dependency, and connection diagnostics', run: async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(DIRS.root, 'package.json'), 'utf8'));
+  const missing = Object.keys(manifest.dependencies || {}).filter((name) => {
+    try { import.meta.resolve(name); return false; } catch { return true; }
+  });
+  return fmt.cyan('Diagnostics', [
+    `WhatsApp: ${waState.status}`,
+    `Node: ${process.version} (${os.platform()}/${os.arch()})`,
+    `Memory: ${fmt.bytes(process.memoryUsage().rss)}`,
+    `Commands: ${commands.size}`,
+    `Database: ${db && db.stats ? 'ready' : 'unavailable'}`,
+    `Dashboard: http://127.0.0.1:${settings.dashboard.port}`,
+    `Missing dependencies: ${missing.length ? missing.join(', ') : 'none'}`,
+    `Recent errors: ${db.errorLogs?.length || 0}`,
+  ].join('\n'));
+} });
 register({ name: 'changelog', category: 'Core & System', desc: 'Show V15 release highlights', run: async () => fmt.cyan('V15 Highlights', [
   '▸ Single-file ESM architecture (`bot.js`)',
-  '▸ Baileys v7 Pairing Code + QR + auto-reconnect',
+  '▸ Baileys v7 phone-number pairing code + auto-reconnect',
   `▸ ${commands.size} genuinely registered commands`,
   '▸ .vv & .vv1–.vv100 editable custom commands',
   '▸ Configurable OpenAI-compatible AI engine',
   '▸ YouTube search + authorized download guard',
-  '▸ Local authenticated HTTP control dashboard',
+  '▸ Password-free localhost-only HTTP control dashboard',
   '▸ Termux compatibility & JSON atomic storage',
 ].join('\n')) });
-register({ name: 'dashboard', category: 'Core & System', desc: 'Show local dashboard address', run: async () => fmt.cyan('Control Dashboard', `Address: \`http://${settings.dashboard.host}:${settings.dashboard.port}\`\nAuth: Required (local-only by default)\nUsername: \`${settings.dashboard.username}\``) });
+register({ name: 'dashboard', category: 'Core & System', desc: 'Show local dashboard address', run: async () => fmt.cyan('Control Dashboard', `Address: \`http://127.0.0.1:${settings.dashboard.port}\`\nAccess: Password-free, localhost only`) });
 register({ name: 'mode', category: 'Core & System', desc: 'Switch bot mode public/private (owner)', usage: '.mode <public|private>', perm: 'owner', run: async (ctx) => {
   const m = (ctx.args[0] || '').toLowerCase();
   if (!['public', 'private'].includes(m)) return fmt.warn('Usage', 'Use `.mode public` or `.mode private`');
@@ -1564,12 +1609,6 @@ register({ name: 'lyrics', category: 'Music & Video', desc: 'Search song lyrics 
   }
 } });
 
-register({ name: 'qr', category: 'Music & Video', desc: 'Generate a QR code PNG from text or URL', usage: '.qr <text>', run: async (ctx) => {
-  if (!ctx.text) return fmt.warn('Usage', 'Example: `.qr https://example.com`');
-  const QRCode = (await import('qrcode')).default;
-  const buf = await QRCode.toBuffer(ctx.text, { width: 512, margin: 2 });
-  return { imageBuffer: buf, text: fmt.ok('QR Code Generated', `Encoded: ${ctx.text.slice(0, 120)}`) };
-} });
 
 register({ name: 'nowplaying', category: 'Music & Video', desc: 'Show last searched track in this chat', run: async (ctx) => {
   const c = db.mediaCache[ctx.chatId];
@@ -1664,7 +1703,6 @@ register({ name: 'playlist', category: 'Music & Video', desc: 'Save favorite son
 } });
 
 register({ name: 'album', category: 'Music & Video', desc: 'Search album tracks via YouTube', usage: '.album <album name>', run: (ctx) => handleMediaSearch({ ...ctx, text: `${ctx.text} full album` }, 'music') });
-register({ name: 'readqr', category: 'Music & Video', desc: 'Explain QR decoding support status', status: 'requires_ffmpeg', run: async () => fmt.warn('QR Reader', 'Decoding arbitrary QR images requires native `zbar`/`jimp` (omitted for clean Termux installs). Use `.qr <text>` to generate QR codes natively!') });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 12. CATEGORY 4: AI & SMART ASSISTANT
@@ -3621,16 +3659,16 @@ for (const [name, desc, fn] of RANDOM_GENS) {
 
 const waState = {
   sock: null,
-  status: 'idle', // 'idle' | 'connecting' | 'qr' | 'pairing' | 'connected' | 'stopped' | 'logged_out' | 'error'
+  status: 'idle', // 'idle' | 'connecting' | 'pairing' | 'connected' | 'stopped' | 'logged_out' | 'error'
   userPhone: '',
   userName: '',
-  qrText: '',
-  qrDataUrl: '',
   pairingCode: '',
   pairingPhone: '',
   lastError: '',
   reconnectAttempts: 0,
   reconnectTimer: null,
+  starting: false,
+  pairingRequestPending: false,
   manualStop: false,
   startedAt: null,
   baileysLoaded: false,
@@ -3638,12 +3676,10 @@ const waState = {
 
 let baileys = null;
 let pinoMod = null;
-let QRCodeMod = null;
 
 async function loadWaDeps() {
   if (!baileys) baileys = await import('@whiskeysockets/baileys');
   if (!pinoMod) pinoMod = (await import('pino')).default;
-  if (!QRCodeMod) QRCodeMod = (await import('qrcode')).default;
   waState.baileysLoaded = true;
 }
 
@@ -3964,6 +4000,8 @@ async function handleGroupParticipants(sock, event) {
 }
 
 async function startWhatsApp({ requestPairingPhone = '' } = {}) {
+  if (waState.starting) return;
+  waState.starting = true;
   if (waState.reconnectTimer) { clearTimeout(waState.reconnectTimer); waState.reconnectTimer = null; }
   if (waState.sock) {
     try { waState.sock.end(undefined); } catch {}
@@ -3972,8 +4010,7 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
   waState.manualStop = false;
   waState.status = 'connecting';
   waState.lastError = '';
-  waState.qrText = '';
-  waState.qrDataUrl = '';
+  waState.pairingCode = '';
 
   try {
     await loadWaDeps();
@@ -3999,22 +4036,11 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
     sock.ev.on('creds.update', saveCreds);
 
     sock.ev.on('connection.update', async (update) => {
-      const { connection, lastDisconnect, qr } = update;
-
-      if (qr && !requestPairingPhone) {
-        waState.status = 'qr';
-        waState.qrText = qr;
-        try {
-          waState.qrDataUrl = await QRCodeMod.toDataURL(qr, { width: 320, margin: 2 });
-          const ascii = await QRCodeMod.toString(qr, { type: 'terminal', small: true });
-          console.log(`\n${C.cyan}═══ SCAN QR CODE WITH WHATSAPP (Linked Devices) ═══${C.reset}\n${ascii}`);
-        } catch {}
-      }
+      const { connection, lastDisconnect } = update;
 
       if (connection === 'open') {
+        waState.starting = false;
         waState.status = 'connected';
-        waState.qrText = '';
-        waState.qrDataUrl = '';
         waState.pairingCode = '';
         waState.reconnectAttempts = 0;
         const jid = baileys.jidNormalizedUser(sock.user?.id || '');
@@ -4024,12 +4050,13 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
       }
 
       if (connection === 'close') {
+        waState.starting = false;
         const code = lastDisconnect?.error?.output?.statusCode || 0;
         const loggedOut = code === baileys.DisconnectReason.loggedOut;
         if (loggedOut) {
           waState.status = 'logged_out';
-          waState.lastError = 'Session logged out from WhatsApp. Scan QR or pair again.';
-          logLine('WA', 'Session logged out. Clear session and re-link via Dashboard or --pair.', C.red);
+          waState.lastError = 'Session logged out. Enter the phone number to request a new pairing code.';
+          logLine('WA', 'Session logged out. Pair again with your phone number.', C.red);
           return;
         }
         if (waState.manualStop) {
@@ -4058,14 +4085,16 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
       await handleGroupParticipants(sock, ev);
     });
 
-    // Optional Pairing Code request
-    if (requestPairingPhone && !sock.authState?.creds?.registered) {
-      const clean = fmt.cleanPhone(requestPairingPhone);
-      if (clean.length < 8) {
+    const pairingPhone = requestPairingPhone || waState.pairingPhone;
+    if (pairingPhone && !state.creds.registered && !waState.pairingRequestPending) {
+      const clean = fmt.cleanPhone(pairingPhone);
+      if (clean.length < 8 || !/^\d+$/.test(clean)) {
         waState.lastError = 'Invalid phone number for pairing code.';
+        waState.status = 'error';
       } else {
         waState.status = 'pairing';
         waState.pairingPhone = clean;
+        waState.pairingRequestPending = true;
         setTimeout(async () => {
           try {
             const code = await sock.requestPairingCode(clean);
@@ -4073,12 +4102,17 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
             logLine('PAIR', `${C.purple}Pairing Code for +${clean}: ${C.bold}${code}${C.reset}`, C.purple);
           } catch (e) {
             waState.lastError = `Pairing failed: ${e.message}`;
+            waState.status = 'error';
+            waState.starting = false;
             recordError('PAIRING_CODE', e);
+          } finally {
+            waState.pairingRequestPending = false;
           }
-        }, 2500);
+        }, 1500);
       }
     }
   } catch (err) {
+    waState.starting = false;
     waState.status = 'error';
     waState.lastError = err.message;
     recordError('START_WA', err);
@@ -4094,8 +4128,6 @@ async function stopWhatsApp() {
     waState.sock = null;
   }
   waState.status = 'stopped';
-  waState.qrText = '';
-  waState.qrDataUrl = '';
   waState.pairingCode = '';
   logLine('WA', 'WhatsApp socket stopped.', C.yellow);
 }
@@ -4120,8 +4152,6 @@ async function logoutWhatsApp() {
   waState.status = 'logged_out';
   waState.userPhone = '';
   waState.userName = '';
-  waState.qrText = '';
-  waState.qrDataUrl = '';
   waState.pairingCode = '';
   logLine('WA', 'Logged out and cleared session directory.', C.yellow);
 }
@@ -4145,51 +4175,8 @@ const reminderInterval = setInterval(async () => {
 reminderInterval.unref?.();
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 25. HTTP CONTROL DASHBOARD (LOCAL-ONLY, AUTHENTICATED, ZERO EXTRA DEPS)
+// 25. HTTP CONTROL DASHBOARD (PASSWORD-FREE, LOOPBACK-ONLY, ZERO EXTRA DEPS)
 // ─────────────────────────────────────────────────────────────────────────────
-
-const dashboardSessions = new Map(); // token -> { user, createdAt, expiresAt }
-const loginAttempts = new Map(); // ip -> { count, resetAt }
-
-function parseCookies(header = '') {
-  const out = {};
-  for (const part of String(header).split(';')) {
-    const idx = part.indexOf('=');
-    if (idx > 0) {
-      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
-    }
-  }
-  return out;
-}
-
-function getAuthenticatedSession(req) {
-  const cookies = parseCookies(req.headers.cookie || '');
-  const token = cookies.niazi_sid || req.headers['x-auth-token'];
-  if (!token) return null;
-  const sess = dashboardSessions.get(token);
-  if (!sess) return null;
-  if (Date.now() > sess.expiresAt) {
-    dashboardSessions.delete(token);
-    return null;
-  }
-  return { token, ...sess };
-}
-
-function checkLoginRateLimit(ip) {
-  const now = Date.now();
-  let rec = loginAttempts.get(ip);
-  if (!rec || now > rec.resetAt) {
-    rec = { count: 0, resetAt: now + 15 * 60 * 1000 };
-    loginAttempts.set(ip, rec);
-  }
-  return rec.count < 12;
-}
-
-function recordFailedLogin(ip) {
-  const rec = loginAttempts.get(ip) || { count: 0, resetAt: Date.now() + 15 * 60 * 1000 };
-  rec.count++;
-  loginAttempts.set(ip, rec);
-}
 
 function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
@@ -4235,7 +4222,7 @@ function getDashboardHtml() {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>${APP_NAME} — Control Dashboard</title>
+<title>NIAZI NEBULA — CYBERPUNK ULTRA</title>
 <style>
   :root {
     --bg: #050a14;
@@ -4356,8 +4343,6 @@ function getDashboardHtml() {
   .tag-ok { background: rgba(16,185,129,0.2); color: #6ee7b7; }
   .tag-warn { background: rgba(245,158,11,0.2); color: #fcd34d; }
   .tag-purple { background: rgba(168,85,247,0.2); color: #d8b4fe; }
-  .qr-box { text-align: center; background: #fff; padding: 12px; border-radius: 14px; display: inline-block; margin: 10px 0; }
-  .qr-box img { width: 220px; height: 220px; display: block; }
   .code-big { font-size: 32px; letter-spacing: 5px; font-weight: 800; color: var(--purple); background: var(--bg); padding: 14px 20px; border-radius: 12px; border: 1px solid rgba(168,85,247,0.45); text-align: center; margin: 10px 0; }
   pre.out { background: var(--bg); border: 1px solid rgba(142,164,200,0.2); border-radius: 10px; padding: 12px; font-size: 12px; white-space: pre-wrap; max-height: 260px; overflow-y: auto; color: #c8f7ff; margin-top: 10px; }
   .media-item { display: flex; gap: 12px; padding: 12px; border: 1px solid rgba(142,164,200,0.16); border-radius: 12px; margin-bottom: 10px; background: var(--bg); align-items: center; }
@@ -4373,30 +4358,14 @@ function getDashboardHtml() {
 </head>
 <body>
 
-<div id="loginScreen">
-  <div class="login-card">
-    <span class="brand-badge">Local Control Panel • V15</span>
-    <h1>NIAZI WHATSAPP BOT</h1>
-    <p>ULTRA MAX AI EDITION — Authenticated Control Center</p>
-    <form id="loginForm">
-      <label>Username</label>
-      <input id="loginUser" value="admin" autocomplete="username" required />
-      <label>Password</label>
-      <input id="loginPass" type="password" autocomplete="current-password" placeholder="Enter dashboard password" required />
-      <button class="btn btn-primary btn-full" type="submit">Unlock Dashboard</button>
-    </form>
-    <div id="loginErr" class="alert alert-err hidden"></div>
-  </div>
-</div>
-
-<div id="appShell" class="hidden">
+<div id="appShell">
   <aside>
     <div class="logo-box">
       <h2>⚡ NIAZI V15</h2>
-      <span>ULTRA MAX AI EDITION</span>
+      <span>ULTRA MAX REBORN</span>
     </div>
     <button class="nav-btn active" data-tab="overview">💠 Overview</button>
-    <button class="nav-btn" data-tab="login">🔗 WA Login & QR</button>
+    <button class="nav-btn" data-tab="login">🔗 Pairing Code</button>
     <button class="nav-btn" data-tab="catalog">📚 800+ Commands</button>
     <button class="nav-btn" data-tab="custom">🧩 Custom & VV</button>
     <button class="nav-btn" data-tab="media">🎵 Music & Video</button>
@@ -4405,7 +4374,6 @@ function getDashboardHtml() {
     <button class="nav-btn" data-tab="dp">🖼️ Profile Picture</button>
     <button class="nav-btn" data-tab="logs">🧾 Stats & Logs</button>
     <button class="nav-btn" data-tab="settings">⚙️ Settings</button>
-    <button class="nav-btn" id="btnDashLogout" style="margin-top:auto;color:#fca5a5;">🚪 Sign Out</button>
   </aside>
 
   <main>
@@ -4429,7 +4397,7 @@ function getDashboardHtml() {
         <div class="card">
           <h3>Bot Controls</h3>
           <div class="row" style="margin-bottom:14px">
-            <button class="btn btn-green" onclick="waAction('start')">▶ Start WA</button>
+            <button class="btn btn-green" onclick="document.querySelector('[data-tab=login]').click()">🔗 Pair with phone</button>
             <button class="btn btn-red" onclick="waAction('stop')">■ Stop WA</button>
             <button class="btn btn-primary" onclick="waAction('restart')">↻ Reconnect</button>
             <button class="btn btn-purple" onclick="createBackup()">💾 Backup</button>
@@ -4443,15 +4411,13 @@ function getDashboardHtml() {
       </div>
     </section>
 
-    <!-- WA LOGIN / QR / PAIRING -->
+    <!-- WHATSAPP PAIRING -->
     <section id="tab-login" class="tab hidden">
       <div class="grid grid-2">
         <div class="card">
-          <h3>QR Code Login</h3>
-          <p style="font-size:13px;color:var(--muted);margin-bottom:10px">Start WhatsApp connection and scan with Linked Devices.</p>
-          <div id="qrArea" style="min-height:120px;display:flex;align-items:center;justify-content:center;color:var(--muted)">No active QR code.</div>
+          <h3>WhatsApp Connection</h3>
+          <p style="font-size:13px;color:var(--muted);margin-bottom:10px">Pair using your phone number and a real WhatsApp pairing code.</p>
           <div class="row" style="margin-top:10px">
-            <button class="btn btn-green" onclick="waAction('start')">Generate QR / Connect</button>
             <button class="btn btn-red btn-sm" onclick="if(confirm('Clear WhatsApp session and log out?')) waAction('logout')">Logout Session</button>
           </div>
         </div>
@@ -4648,8 +4614,6 @@ function getDashboardHtml() {
             <input id="setTz" placeholder="Asia/Karachi" />
             <label>Authorized Media Download</label>
             <select id="setMediaAuth"><option value="false">Disabled (Official Links Only)</option><option value="true">Enabled (Authorized Content Only)</option></select>
-            <label>New Dashboard Password (optional)</label>
-            <input id="setNewPass" type="password" placeholder="Min 6 chars to change" />
           </div>
         </div>
         <button class="btn btn-primary" style="margin-top:16px" onclick="saveSettings()">Save Settings</button>
@@ -4679,50 +4643,15 @@ async function api(url, opts = {}) {
     ...opts,
   });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && !url.includes('/auth/login')) {
-    showLogin();
-    throw new Error('Unauthorized');
-  }
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
 }
 
-function showLogin() {
-  document.getElementById('loginScreen').classList.remove('hidden');
-  document.getElementById('appShell').classList.add('hidden');
-  if (ovTimer) { clearInterval(ovTimer); ovTimer = null; }
-}
-
 function showApp() {
-  document.getElementById('loginScreen').classList.add('hidden');
   document.getElementById('appShell').classList.remove('hidden');
   refreshOverview();
   if (!ovTimer) ovTimer = setInterval(refreshOverview, 4000);
 }
-
-document.getElementById('loginForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const errEl = document.getElementById('loginErr');
-  errEl.classList.add('hidden');
-  try {
-    await api('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({
-        username: document.getElementById('loginUser').value.trim(),
-        password: document.getElementById('loginPass').value,
-      }),
-    });
-    showApp();
-  } catch (err) {
-    errEl.textContent = err.message;
-    errEl.classList.remove('hidden');
-  }
-});
-
-document.getElementById('btnDashLogout').addEventListener('click', async () => {
-  await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
-  showLogin();
-});
 
 document.querySelectorAll('.nav-btn[data-tab]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -4759,14 +4688,7 @@ async function refreshOverview() {
       ? d.topCommands.map((c, i) => '<div>' + (i + 1) + '. <code>.' + escapeHtml(c.name) + '</code> — <strong>' + c.hits + '</strong> hits</div>').join('')
       : 'No commands executed yet.';
 
-    const qrArea = document.getElementById('qrArea');
-    if (d.wa.qrDataUrl) {
-      qrArea.innerHTML = '<div class="qr-box"><img src="' + d.wa.qrDataUrl + '" alt="WhatsApp QR"/></div>';
-    } else if (d.wa.status === 'connected') {
-      qrArea.innerHTML = '<div class="alert alert-ok">Connected as +' + escapeHtml(d.wa.userPhone) + '</div>';
-    } else {
-      qrArea.textContent = 'Status: ' + d.wa.status;
-    }
+    document.getElementById('pairResult').dataset.status = d.wa.status;
     if (d.wa.pairingCode) {
       document.getElementById('pairResult').innerHTML = '<div class="code-big">' + escapeHtml(d.wa.pairingCode) + '</div><div style="font-size:12px;color:#8ea4c8">Enter this code in WhatsApp → Linked Devices → Link with phone number.</div>';
     }
@@ -4974,10 +4896,8 @@ async function saveSettings() {
         ownerNumbers: document.getElementById('setOwners').value.split(',').map((x) => x.replace(/[^\d]/g, '')).filter(Boolean),
         timezone: document.getElementById('setTz').value.trim(),
         media: { authorizedDownload: document.getElementById('setMediaAuth').value === 'true' },
-        newDashboardPassword: document.getElementById('setNewPass').value,
       }),
     });
-    document.getElementById('setNewPass').value = '';
     toast('Settings saved');
   } catch (e) { toast(e.message, false); }
 }
@@ -5034,10 +4954,7 @@ async function clearLogs() {
 }
 
 (async () => {
-  try {
-    const s = await fetch('/api/auth/status', { credentials: 'same-origin' }).then((r) => r.json());
-    if (s.authenticated) showApp(); else showLogin();
-  } catch { showLogin(); }
+  showApp();
 })();
 </script>
 </body>
@@ -5051,8 +4968,6 @@ function createDashboardServer() {
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const pathname = urlObj.pathname;
     const method = req.method || 'GET';
-    const ip = req.socket?.remoteAddress || 'local';
-
     try {
       // Serve single-page dashboard HTML
       if (method === 'GET' && pathname === '/') {
@@ -5064,51 +4979,6 @@ function createDashboardServer() {
           'Cache-Control': 'no-store',
         });
         return res.end(html);
-      }
-
-      // Public auth status
-      if (method === 'GET' && pathname === '/api/auth/status') {
-        const sess = getAuthenticatedSession(req);
-        return sendJson(res, 200, { authenticated: Boolean(sess), user: sess?.user || null });
-      }
-
-      // Public login
-      if (method === 'POST' && pathname === '/api/auth/login') {
-        if (!checkLoginRateLimit(ip)) {
-          return sendJson(res, 429, { error: 'Too many login attempts. Try again in 15 minutes.' });
-        }
-        const body = await readJsonBody(req);
-        const userOk = String(body.username || '') === settings.dashboard.username;
-        const passOk = verifyPassword(body.password || '', settings.dashboard.passwordHash);
-        if (!userOk || !passOk) {
-          recordFailedLogin(ip);
-          return sendJson(res, 401, { error: 'Invalid username or password' });
-        }
-        const token = crypto.randomBytes(32).toString('hex');
-        dashboardSessions.set(token, { user: settings.dashboard.username, createdAt: Date.now(), expiresAt: Date.now() + 24 * 3600 * 1000 });
-        return sendJson(res, 200, { ok: true, user: settings.dashboard.username }, {
-          'Set-Cookie': `niazi_sid=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,
-        });
-      }
-
-      // Public logout
-      if (method === 'POST' && pathname === '/api/auth/logout') {
-        const sess = getAuthenticatedSession(req);
-        if (sess) dashboardSessions.delete(sess.token);
-        return sendJson(res, 200, { ok: true }, {
-          'Set-Cookie': 'niazi_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
-        });
-      }
-
-      // Protected health endpoint for authenticated dashboard
-      const sess = getAuthenticatedSession(req);
-      if (!sess) {
-        return sendJson(res, 401, { error: 'Authentication required' });
-      }
-
-      // Basic CSRF mitigation on state-changing API routes
-      if (['POST', 'PUT', 'DELETE'].includes(method) && req.headers['x-requested-with'] !== 'niazi-ui' && !req.headers['x-auth-token']) {
-        return sendJson(res, 403, { error: 'Missing required CSRF header (X-Requested-With: niazi-ui)' });
       }
 
       // Overview
@@ -5139,7 +5009,6 @@ function createDashboardServer() {
             status: waState.status,
             userPhone: waState.userPhone,
             userName: waState.userName,
-            qrDataUrl: waState.qrDataUrl,
             pairingCode: waState.pairingCode,
             pairingPhone: waState.pairingPhone,
             lastError: waState.lastError,
@@ -5148,10 +5017,6 @@ function createDashboardServer() {
       }
 
       // WA Controls
-      if (method === 'POST' && pathname === '/api/wa/start') {
-        startWhatsApp().catch((e) => recordError('DASH_WA_START', e));
-        return sendJson(res, 200, { ok: true, message: 'WhatsApp connection starting...' });
-      }
       if (method === 'POST' && pathname === '/api/wa/stop') {
         await stopWhatsApp();
         return sendJson(res, 200, { ok: true, message: 'WhatsApp stopped.' });
@@ -5167,7 +5032,9 @@ function createDashboardServer() {
       if (method === 'POST' && pathname === '/api/wa/pair') {
         const body = await readJsonBody(req);
         const phone = fmt.cleanPhone(body.phone);
-        if (phone.length < 8) return sendJson(res, 400, { error: 'Enter full phone number digits (e.g. 923001234567)' });
+        if (phone.length < 8 || !/^\d+$/.test(phone)) return sendJson(res, 400, { error: 'Enter full phone number digits (e.g. 923001234567)' });
+        if (waState.status === 'connected') return sendJson(res, 409, { error: 'WhatsApp is already connected. Log out the current session before pairing a different number.' });
+        if (waState.starting || waState.pairingRequestPending) return sendJson(res, 409, { error: 'A WhatsApp connection or pairing request is already in progress.' });
         startWhatsApp({ requestPairingPhone: phone }).catch((e) => recordError('DASH_WA_PAIR', e));
         return sendJson(res, 200, { ok: true, message: `Requesting pairing code for +${phone}...` });
       }
@@ -5330,9 +5197,7 @@ function createDashboardServer() {
           if (Number.isFinite(Number(b.moderation.maxWarnings))) settings.moderation.maxWarnings = Math.max(1, Math.min(10, Number(b.moderation.maxWarnings)));
           if (typeof b.moderation.welcomeTemplate === 'string') settings.moderation.welcomeTemplate = b.moderation.welcomeTemplate.slice(0, 800);
         }
-        if (typeof b.newDashboardPassword === 'string' && b.newDashboardPassword.length >= 6) {
-          settings.dashboard.passwordHash = hashPassword(b.newDashboardPassword);
-        }
+        settings.dashboard.host = '127.0.0.1';
         scheduleSave('settings', FILES.settings, settings);
         return sendJson(res, 200, { ok: true });
       }
@@ -5357,22 +5222,18 @@ function createDashboardServer() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function printBanner() {
-  const dashUrl = `http://${settings.dashboard.host}:${settings.dashboard.port}`;
-  console.log(`\n${C.cyan}╔══════════════════════════════════════════════════════════════╗${C.reset}`);
-  console.log(`${C.cyan}║${C.reset}  ${C.bold}${C.blue}${APP_NAME}${C.reset}  ${C.purple}• ${APP_EDITION}${C.reset}`);
-  console.log(`${C.cyan}╠══════════════════════════════════════════════════════════════╣${C.reset}`);
-  console.log(`${C.cyan}║${C.reset}  📦 Unique Commands : ${C.green}${commands.size}${C.reset} across ${categories.size} categories`);
-  console.log(`${C.cyan}║${C.reset}  🧩 Custom VV Slots : ${C.green}${Object.keys(customCommands).length}${C.reset} (.vv1–.vv100 + custom)`);
-  console.log(`${C.cyan}║${C.reset}  🖥️  Dashboard URL   : ${C.cyan}${dashUrl}${C.reset} (local-only auth)`);
-  console.log(`${C.cyan}║${C.reset}  🤖 AI Provider     : ${getEffectiveAiKey() ? `${C.green}Live (${settings.ai.model})${C.reset}` : `${C.yellow}Offline Smart Fallback (set AI_API_KEY)${C.reset}`}`);
-  console.log(`${C.cyan}║${C.reset}  🎬 Tools Detected  : ffmpeg=${envTools.ffmpeg ? 'YES' : 'NO'} | yt-dlp=${envTools.ytdlp ? 'YES' : 'NO'}`);
-  console.log(`${C.cyan}║${C.reset}  ⚙️  Runtime         : Node ${process.version} | ${os.platform()}/${os.arch()}`);
-  if (generatedBootstrapPassword) {
-    console.log(`${C.cyan}╠══════════════════════════════════════════════════════════════╣${C.reset}`);
-    console.log(`${C.cyan}║${C.reset}  ${C.yellow}🔑 INITIAL DASHBOARD LOGIN (saved hashed):${C.reset}`);
-    console.log(`${C.cyan}║${C.reset}     User: ${C.bold}${settings.dashboard.username}${C.reset}  |  Pass: ${C.bold}${generatedBootstrapPassword}${C.reset}`);
-  }
-  console.log(`${C.cyan}╚══════════════════════════════════════════════════════════════╝${C.reset}\n`);
+  const dashUrl = `http://127.0.0.1:${settings.dashboard.port}`;
+  console.log(`\n${C.blue}╔══════════════════════════════════════════════════╗${C.reset}`);
+  console.log(`${C.blue}║${C.reset}                 ${C.purple}N I A Z I${C.reset}                  ${C.blue}║${C.reset}`);
+  console.log(`${C.blue}║${C.reset}              ${C.cyan}WHATSAPP BOT${C.reset}                  ${C.blue}║${C.reset}`);
+  console.log(`${C.blue}║${C.reset}             ${C.bold}${C.cyan}V15 ULTRA MAX${C.reset}                ${C.blue}║${C.reset}`);
+  console.log(`${C.blue}╠══════════════════════════════════════════════════╣${C.reset}`);
+  console.log(`${C.blue}║${C.reset} Owner: ${C.purple}NIAZI G${C.reset}  •  Edition: ${APP_EDITION}`);
+  console.log(`${C.blue}║${C.reset} WA: ${C.yellow}${waState.status}${C.reset}${waState.userPhone ? ` (+${waState.userPhone})` : ''}  •  Commands: ${C.green}${commands.size}${C.reset}`);
+  console.log(`${C.blue}║${C.reset} Runtime: Node ${process.version} • ${os.platform()}/${os.arch()} • RAM ${fmt.bytes(process.memoryUsage().rss)}`);
+  console.log(`${C.blue}║${C.reset} AI: ${getEffectiveAiKey() ? `${C.green}${settings.ai.model}${C.reset}` : `${C.yellow}Offline fallback${C.reset}`} • Health: ${db.stats.errors ? `${C.yellow}${db.stats.errors} errors${C.reset}` : `${C.green}OK${C.reset}`}`);
+  console.log(`${C.blue}║${C.reset} Dashboard: ${C.cyan}${dashUrl}${C.reset} (password-free, loopback only)`);
+  console.log(`${C.blue}╚══════════════════════════════════════════════════╝${C.reset}\n`);
 }
 
 async function runSelfTest() {
@@ -5399,6 +5260,8 @@ async function runSelfTest() {
     ['bmi', '70 175'], ['zakat', '1000000'], ['uuid', ''], ['dice', ''],
     ['cricket', ''], ['iqbal', ''], ['valemail', 'user@example.com'], ['valpkphone', '03001234567'],
     ['palcyberpunk', ''], ['table7', ''], ['hellojs', ''], ['timekarachi', ''], ['phhello', ''],
+    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''],
+    ['fixcheck', ''], ['repaircheck', ''], ['diagnose', ''], ['help', 'play'], ['help', 'all'],
   ];
   for (const [cmdName, argStr] of sampleTests) {
     const out = await commands.get(cmdName).run({ ...baseCtx, commandName: cmdName, text: argStr, args: argStr ? argStr.split(/\s+/) : [] });
@@ -5406,40 +5269,30 @@ async function runSelfTest() {
     check(`Command .${cmdName}`, ok);
   }
 
-  // Verify honest redaction of secrets
+  // Verify dashboard and provider secrets are not exposed
   const safe = getSafeSettings();
   check('API key redacted in safe settings', safe.ai.apiKey === '');
-  check('Password hash redacted in safe settings', safe.dashboard.passwordHash === '' && safe.dashboard.sessionSecret === '');
+  check('Dashboard has no password configuration', !('passwordHash' in safe.dashboard) && !('username' in safe.dashboard));
 
   // Verify image magic byte validation
   const pngHdr = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0,0,0,0,0,0,0,0]);
   check('Image validator accepts PNG', validateImageBuffer(pngHdr).ok);
   check('Image validator rejects arbitrary bytes', !validateImageBuffer(Buffer.from('not an image file at all')).ok);
 
-  // Verify dashboard HTTP auth + API on ephemeral port
+  // Verify dashboard serves directly without authentication on an ephemeral localhost port.
   const testServer = createDashboardServer();
   await new Promise((resolve) => testServer.listen(0, '127.0.0.1', resolve));
   const port = testServer.address().port;
   const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
   check('Dashboard HTML serves 200', htmlRes.status === 200);
-  const unauthRes = await fetch(`http://127.0.0.1:${port}/api/overview`);
-  check('Dashboard API blocks unauthenticated (401)', unauthRes.status === 401);
-
-  const tempPass = 'SelfTest-Pass-123';
-  const origHash = settings.dashboard.passwordHash;
-  settings.dashboard.passwordHash = hashPassword(tempPass);
-  const loginRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: settings.dashboard.username, password: tempPass }),
-  });
-  const setCookie = loginRes.headers.get('set-cookie') || '';
-  check('Dashboard login succeeds', loginRes.status === 200 && setCookie.includes('niazi_sid='));
-  const ovRes = await fetch(`http://127.0.0.1:${port}/api/overview`, { headers: { Cookie: setCookie.split(';')[0] } });
+  check('Dashboard binds to localhost', testServer.address().address === '127.0.0.1');
+  check('Dashboard HTML removes password screen', !((await htmlRes.text()).includes('loginPass')));
+  const ovRes = await fetch(`http://127.0.0.1:${port}/api/overview`);
   const ovData = await ovRes.json();
-  check('Dashboard /api/overview returns commandCount', ovRes.status === 200 && ovData.commandCount === commands.size);
-  settings.dashboard.passwordHash = origHash;
-  testServer.close();
+  check('Dashboard /api/overview is unauthenticated', ovRes.status === 200 && ovData.commandCount === commands.size);
+  const authRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, { method: 'POST' });
+  check('Dashboard password API removed', authRes.status === 404);
+  await new Promise((resolve) => testServer.close(resolve));
 
   // Verify Baileys import loads cleanly
   await loadWaDeps();
@@ -5490,8 +5343,8 @@ async function main() {
       logLine('DASH', `Server error: ${err.message}`, C.red);
       recordError('DASHBOARD_SERVER', err);
     });
-    dashboardServer.listen(settings.dashboard.port, settings.dashboard.host, () => {
-      logLine('DASH', `Listening on http://${settings.dashboard.host}:${settings.dashboard.port}`, C.green);
+    dashboardServer.listen(settings.dashboard.port, '127.0.0.1', () => {
+      logLine('DASH', `Listening on http://127.0.0.1:${settings.dashboard.port}`, C.green);
     });
   }
 
@@ -5513,13 +5366,20 @@ async function main() {
   });
 
   if (MODE_DASHBOARD_ONLY) {
-    logLine('WA', 'Dashboard-only mode active. Click "Start WA" in dashboard to connect.', C.cyan);
+    logLine('WA', 'Dashboard-only mode active. Use Pairing Code in dashboard to connect.', C.cyan);
     return;
   }
 
-  if (MODE_PAIR) {
-    const phone = await promptLine(`${C.cyan}Enter WhatsApp phone number with country code (e.g. 923001234567): ${C.reset}`);
-    await startWhatsApp({ requestPairingPhone: phone });
+  const savedCreds = readJsonSafe(path.join(DIRS.session, 'creds.json'), {});
+  if (MODE_PAIR || !savedCreds.registered) {
+    const phone = await promptLine(`${C.cyan}Enter WhatsApp number with country code (digits only, e.g. 923001234567): ${C.reset}`);
+    const clean = fmt.cleanPhone(phone);
+    if (clean.length < 8 || !/^\d+$/.test(clean)) {
+      throw new Error('Invalid WhatsApp number. Include country code and digits only, e.g. 923001234567.');
+    }
+    waState.pairingPhone = clean;
+    console.log(`${C.cyan}Generating real WhatsApp pairing code...${C.reset}`);
+    await startWhatsApp({ requestPairingPhone: clean });
     return;
   }
 
