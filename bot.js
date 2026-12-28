@@ -4354,6 +4354,70 @@ function getDashboardHtml() {
     aside { height: auto; position: static; flex-direction: row; flex-wrap: wrap; }
     .logo-box { width: 100%; }
   }
+  body {
+    background:
+      radial-gradient(ellipse at 82% 4%, rgba(21,136,255,.13), transparent 34%),
+      radial-gradient(ellipse at 75% 100%, rgba(168,85,247,.11), transparent 38%),
+      #050816;
+  }
+  aside {
+    background: rgba(7,12,25,.94);
+    border-right-color: rgba(69,112,166,.28);
+    backdrop-filter: blur(18px);
+  }
+  .logo-box { border-bottom-color: rgba(69,112,166,.3); }
+  .logo-box h2 {
+    background: linear-gradient(95deg, #39e6ff, #638aff 55%, #c77bff);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .nav-btn { transition: background .18s ease, color .18s ease, border-color .18s ease, transform .18s ease; }
+  .nav-btn:hover { transform: translateX(2px); }
+  .nav-btn.active {
+    color: #baf6ff;
+    border-color: rgba(49,214,255,.32);
+    background: linear-gradient(100deg, rgba(21,136,255,.2), rgba(91,74,255,.12));
+    box-shadow: inset 3px 0 #31dcff, 0 0 22px rgba(27,139,255,.08);
+  }
+  main { max-width: none; }
+  .card {
+    background: linear-gradient(145deg, rgba(15,25,47,.96), rgba(10,17,34,.97));
+    border-color: rgba(94,128,177,.25);
+    box-shadow: 0 16px 42px rgba(0,0,0,.2), inset 0 1px rgba(255,255,255,.025);
+    transition: border-color .2s ease, transform .2s ease, box-shadow .2s ease;
+  }
+  .card:hover {
+    border-color: rgba(49,214,255,.34);
+    box-shadow: 0 18px 48px rgba(0,0,0,.3), 0 0 24px rgba(31,130,255,.055);
+  }
+  .card h3 { color: #d4efff; }
+  .stat-val {
+    background: linear-gradient(95deg, #f1f7ff, #49e5ff 75%, #a88bff);
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+  .btn { transition: transform .16s ease, filter .16s ease, box-shadow .16s ease; }
+  .btn:hover { filter: brightness(1.09); transform: translateY(-1px); }
+  .btn-primary { box-shadow: 0 5px 18px rgba(41,121,255,.2); }
+  .btn-purple { box-shadow: 0 5px 18px rgba(168,85,247,.16); }
+  .pill, .media-item, .table-wrap { border-color: rgba(94,128,177,.24); }
+  .media-item { background: linear-gradient(120deg, rgba(12,21,41,.95), rgba(17,24,48,.9)); }
+  .media-item:hover { border-color: rgba(49,214,255,.32); }
+  .dot.connected { animation: nebula-pulse 2.4s ease-in-out infinite; }
+  @keyframes nebula-pulse {
+    0%, 100% { box-shadow: 0 0 5px var(--green); }
+    50% { box-shadow: 0 0 13px var(--green), 0 0 22px rgba(16,185,129,.28); }
+  }
+  @media (max-width: 820px) {
+    aside { border-right: 0; border-bottom: 1px solid rgba(69,112,166,.28); }
+    .nav-btn { flex: 1 1 145px; }
+    main { padding: 18px 14px; }
+    .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  }
 </style>
 </head>
 <body>
@@ -5286,13 +5350,22 @@ async function runSelfTest() {
   const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
   check('Dashboard HTML serves 200', htmlRes.status === 200);
   check('Dashboard binds to localhost', testServer.address().address === '127.0.0.1');
-  check('Dashboard HTML removes password screen', !((await htmlRes.text()).includes('loginPass')));
+  const dashboardHtml = await htmlRes.text();
+  check('Dashboard HTML removes password screen', !dashboardHtml.includes('loginPass'));
+  check('Nebula theme and reduced motion styles render', dashboardHtml.includes('NIAZI NEBULA') && dashboardHtml.includes('nebula-pulse') && dashboardHtml.includes('prefers-reduced-motion'));
+  check('Groups, music, and profile-picture sections render', ['tab-groups', 'tab-media', 'tab-dp'].every((id) => dashboardHtml.includes(id)));
   const ovRes = await fetch(`http://127.0.0.1:${port}/api/overview`);
   const ovData = await ovRes.json();
   check('Dashboard /api/overview is unauthenticated', ovRes.status === 200 && ovData.commandCount === commands.size);
   const authRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, { method: 'POST' });
   check('Dashboard password API removed', authRes.status === 404);
   await new Promise((resolve) => testServer.close(resolve));
+
+  const authorizedDownloadSetting = settings.media.authorizedDownload;
+  settings.media.authorizedDownload = false;
+  const blockedMedia = await downloadAuthorizedMedia('https://www.youtube.com/watch?v=authorization-check', 'audio');
+  settings.media.authorizedDownload = authorizedDownloadSetting;
+  check('Media downloads fail closed unless explicitly authorized', !blockedMedia.ok && blockedMedia.reason.toLowerCase().includes('authorized'));
 
   // Verify Baileys import loads cleanly
   await loadWaDeps();

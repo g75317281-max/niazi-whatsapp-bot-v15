@@ -5,6 +5,8 @@ Single-file Node.js WhatsApp automation bot powered by **Baileys v7**, with phon
 ## Highlights
 - **Phone number pairing only:** The first startup asks for a full international number and requests a real code from Baileys. Existing registered sessions reconnect automatically. No QR login or QR generation is included.
 - **Local dashboard:** `http://127.0.0.1:8787` opens without a password. The HTTP server always binds to `127.0.0.1`; do not forward or proxy this port to untrusted networks.
+- **NIAZI NEBULA theme:** Midnight navy panels, cyan/blue/purple accents, responsive layouts, reduced-motion support, and live status highlights. Groups and profile-picture controls are available in the dashboard.
+- **Media:** `.music <query>` / `.video <query>` search and show source links. `.pick <number> audio|video` can send media only when authorized downloads are explicitly enabled and the content is yours or licensed for download. No bot can safely promise arbitrary copyrighted tracks.
 - **Diagnostics:** `.diagnose`, `.fixcheck`, `.repaircheck`, `.health`, `.errors`, `.logs`, `.dependencies`, and `.systeminfo`.
 - **Single-file JavaScript:** All bot code remains in `bot.js`; persistent settings/data are JSON.
 - **Termux:** Node.js 20+ and npm dependencies; optional `ffmpeg` and `yt-dlp` features require separate installation.
@@ -31,6 +33,7 @@ To explicitly start pairing again, run `npm run pair`. To run only the local das
 pkg install -y ffmpeg python
 pip install yt-dlp
 ```
+Only enable **Authorized Media Download** in dashboard settings for media you have permission to download. `.pick 1 audio` or `.pick 1 video` sends the selected authorized result to the requesting chat; it does not bypass source rights.
 
 ### Optional Live AI Configuration (never hardcode API keys)
 ```bash
