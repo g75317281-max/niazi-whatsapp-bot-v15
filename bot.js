@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 import readline from 'node:readline';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -4083,6 +4084,18 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
         waState.userPhone = jid.split('@')[0].split(':')[0];
         waState.userName = sock.user?.name || settings.botName;
         logLine('WA', `${C.green}Connected as +${waState.userPhone} (${waState.userName})${C.reset}`, C.green);
+        if (fs.existsSync(FILES.dpCache)) {
+          try {
+            const cachedDp = fs.readFileSync(FILES.dpCache);
+            const validation = validateImageBuffer(cachedDp);
+            if (!validation.ok) throw new Error(validation.reason);
+            await sock.updateProfilePicture(sock.user.id, cachedDp);
+            logLine('WA', 'Applied saved WhatsApp profile picture.', C.green);
+          } catch (err) {
+            waState.lastError = `Saved profile picture could not be applied: ${err.message}`;
+            recordError('APPLY_SAVED_DP', err);
+          }
+        }
       }
 
       if (connection === 'close') {
@@ -4765,9 +4778,9 @@ document.querySelectorAll('.nav-btn[data-tab]').forEach((btn) => {
     document.getElementById('pageTitle').textContent = btn.textContent.replace(/^[^ ]+ /, '');
     if (tab === 'catalog') loadCatalog();
     if (tab === 'custom') loadCustom();
-    if (tab === 'ai') loadAiSettings();
-    if (tab === 'groups' || tab === 'settings') loadSettings();
-    if (tab === 'logs') loadLogs();
+    if (tab === 'ai') loadAiSettings().catch((e) => toast('Could not load AI settings: ' + e.message, false));
+    if (tab === 'groups' || tab === 'settings') loadSettings().catch((e) => toast('Could not load settings: ' + e.message, false));
+    if (tab === 'logs') loadLogs().catch((e) => toast('Could not load logs: ' + e.message, false));
   });
 });
 
@@ -4842,7 +4855,7 @@ async function loadCatalog() {
   document.getElementById('catBody').innerHTML = d.items.slice(0, 250).map((c) =>
     '<tr><td><code>.' + escapeHtml(c.name) + '</code></td><td><span class="tag">' + escapeHtml(c.category) + '</span></td>' +
     '<td>' + escapeHtml(c.desc) + '</td><td><span class="tag ' + (c.status === 'active' ? 'tag-ok' : 'tag-warn') + '">' + escapeHtml(c.status) + '</span></td>' +
-    '<td>' + c.hits + '</td><td><button class="btn btn-ghost btn-sm" onclick="testCmd(\'' + escapeHtml(c.name) + '\')">Run</button></td></tr>'
+    '<td>' + c.hits + '</td><td><button class="btn btn-ghost btn-sm" data-command="' + escapeHtml(c.name) + '" onclick="testCmd(this.dataset.command)">Run</button></td></tr>'
   ).join('');
 }
 
@@ -4869,8 +4882,8 @@ function renderCustomTable() {
   document.getElementById('ccBody').innerHTML = list.slice(0, 120).map((c) =>
     '<tr><td><code>.' + escapeHtml(c.name) + '</code>' + (c.adminOnly ? ' 🔒' : '') + '</td><td><span class="tag">' + escapeHtml(c.type) + '</span></td>' +
     '<td>' + escapeHtml((c.response || c.mediaUrl || '').slice(0, 48)) + '</td><td>' + (c.hits || 0) + '</td>' +
-    '<td><button class="btn btn-ghost btn-sm" onclick="editCustom(\'' + escapeHtml(c.name) + '\')">Edit</button> ' +
-    '<button class="btn btn-red btn-sm" onclick="delCustom(\'' + escapeHtml(c.name) + '\')">Del</button></td></tr>'
+    '<td><button class="btn btn-ghost btn-sm" data-command="' + escapeHtml(c.name) + '" onclick="editCustom(this.dataset.command)">Edit</button> ' +
+    '<button class="btn btn-red btn-sm" data-command="' + escapeHtml(c.name) + '" onclick="delCustom(this.dataset.command)">Del</button></td></tr>'
   ).join('');
 }
 
@@ -4964,7 +4977,7 @@ async function testAi() {
       method: 'POST',
       body: JSON.stringify({ prompt: document.getElementById('aiPrompt').value, langHint: document.getElementById('aiLang').value }),
     });
-    out.textContent = '[' + (r.live ? 'LIVE: ' + r.model : 'OFFLINE FALLBACK') + ']\n\n' + r.text;
+    out.textContent = '[' + (r.live ? 'LIVE: ' + r.model : 'OFFLINE FALLBACK') + ']\\n\\n' + r.text;
   } catch (e) { out.textContent = 'Error: ' + e.message; }
 }
 
@@ -5028,6 +5041,8 @@ async function uploadDp() {
   const file = document.getElementById('dpFile').files[0];
   const st = document.getElementById('dpStatus');
   if (!file) return toast('Select an image file first', false);
+  if (file.size > 5 * 1024 * 1024) return toast('Image must be 5 MB or smaller', false);
+  st.innerHTML = '<div class="alert">Uploading profile picture…</div>';
   const reader = new FileReader();
   reader.onload = async () => {
     try {
@@ -5038,6 +5053,9 @@ async function uploadDp() {
     } catch (e) {
       st.innerHTML = '<div class="alert alert-err">' + escapeHtml(e.message) + '</div>';
     }
+  };
+  reader.onerror = () => {
+    st.innerHTML = '<div class="alert alert-err">Could not read the selected image file.</div>';
   };
   reader.readAsDataURL(file);
 }
@@ -5251,6 +5269,7 @@ function createDashboardServer() {
         const m = String(b.dataUrl || '').match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/);
         if (!m) return sendJson(res, 400, { error: 'Invalid image data URL' });
         const buf = Buffer.from(m[2], 'base64');
+        if (buf.length > 5 * 1024 * 1024) return sendJson(res, 413, { error: 'Profile picture must be 5 MB or smaller.' });
         const check = validateImageBuffer(buf);
         if (!check.ok) return sendJson(res, 400, { error: check.reason });
         fs.writeFileSync(FILES.dpCache, buf);
@@ -5262,7 +5281,7 @@ function createDashboardServer() {
         return sendJson(res, 200, {
           ok: true,
           appliedToWa,
-          message: appliedToWa ? 'Profile picture validated and applied to WhatsApp!' : 'Profile picture validated and cached. Will be ready once WhatsApp connects.',
+          message: appliedToWa ? 'Profile picture validated and applied to WhatsApp!' : 'Profile picture saved. Connect WhatsApp and it will be applied automatically.',
         });
       }
 
@@ -5300,7 +5319,7 @@ function createDashboardServer() {
           if (typeof b.moderation.welcomeTemplate === 'string') settings.moderation.welcomeTemplate = b.moderation.welcomeTemplate.slice(0, 800);
         }
         settings.dashboard.host = '127.0.0.1';
-        scheduleSave('settings', FILES.settings, settings);
+        writeJsonAtomic(FILES.settings, settings);
         return sendJson(res, 200, { ok: true });
       }
 
@@ -5393,6 +5412,10 @@ async function runSelfTest() {
   check('Dashboard HTML removes password screen', !dashboardHtml.includes('loginPass'));
   check('Nebula theme and reduced motion styles render', dashboardHtml.includes('NIAZI NEBULA') && dashboardHtml.includes('nebula-pulse') && dashboardHtml.includes('prefers-reduced-motion'));
   check('Groups, music, and profile-picture sections render', ['tab-groups', 'tab-media', 'tab-dp'].every((id) => dashboardHtml.includes(id)));
+  const inlineScript = dashboardHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1] || '';
+  let dashboardScriptValid = false;
+  try { new vm.Script(inlineScript); dashboardScriptValid = true; } catch (err) { console.error(`  Dashboard script parse error: ${err.stack}`); }
+  check('Dashboard client JavaScript parses', dashboardScriptValid);
   const ovRes = await fetch(`http://127.0.0.1:${port}/api/overview`);
   const ovData = await ovRes.json();
   check('Dashboard /api/overview is unauthenticated', ovRes.status === 200 && ovData.commandCount === commands.size);
