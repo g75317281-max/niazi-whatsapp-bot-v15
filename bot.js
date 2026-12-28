@@ -909,12 +909,28 @@ function formatMediaResults(query, items, kind = 'music') {
     `   🔗 ${v.url}`
   )).join('\n\n');
   const note = settings.media.authorizedDownload && envTools.ytdlp
-    ? `Reply or type \`.pick <num> ${kind === 'video' ? 'video' : 'audio'}\` to fetch authorized media.`
+    ? `Send an authorized file with \`.pick <num> ${kind === 'video' ? 'video' : 'audio'} --i-own-it\`. Or use \`.${kind === 'video' ? 'video' : 'music'} <query> --i-own-it\` to send the first result.`
     : `Direct download is ${!settings.media.authorizedDownload ? 'disabled until authorized in settings' : 'unavailable (install yt-dlp)'}. Official links shown above.`;
   return fmt.cyan(`${icon} ${kind.toUpperCase()} RESULTS`, `Query: *${query}*\n\n${rows}\n\n${fmt.hr()}\nℹ️ ${note}`);
 }
 
+function hasMediaRightsConfirmation(ctx) {
+  return Array.isArray(ctx.args) && ctx.args.includes('--i-own-it');
+}
+
 async function downloadAuthorizedMedia(videoUrl, kind = 'audio') {
+  if (!['audio', 'video'].includes(kind)) {
+    return { ok: false, reason: 'Choose audio or video format.' };
+  }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(videoUrl);
+  } catch {
+    return { ok: false, reason: 'Invalid media source URL.' };
+  }
+  if (parsedUrl.protocol !== 'https:' || !['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be', 'www.youtube-nocookie.com'].includes(parsedUrl.hostname.toLowerCase())) {
+    return { ok: false, reason: 'Only supported YouTube search results can be fetched.' };
+  }
   if (!settings.media.authorizedDownload) {
     return { ok: false, reason: 'Authorized download is disabled. Enable `media.authorizedDownload` in settings/dashboard only for content you own or have permission to download.' };
   }
@@ -1529,42 +1545,52 @@ register({ name: 'exportcmds', category: 'Custom Commands', desc: 'Count and exp
 // ─────────────────────────────────────────────────────────────────────────────
 
 async function handleMediaSearch(ctx, kind = 'music') {
-  if (!ctx.text) return fmt.warn('Usage', `Example: \`.${kind === 'video' ? 'video' : 'play'} Pasoori\``);
+  const args = [...(ctx.args || [])];
+  const sendAuthorized = hasMediaRightsConfirmation(ctx);
+  const query = args.filter((arg) => arg !== '--i-own-it').join(' ').trim() || (sendAuthorized ? '' : ctx.text);
+  if (!query) return fmt.warn('Usage', `Example: \`.${kind === 'video' ? 'video' : 'play'} Pasoori\``);
   try {
-    const items = await searchYouTube(ctx.text, settings.media.searchLimit || 6);
-    if (!items.length) return fmt.warn('No Results', `No results found for *${ctx.text}*.`);
-    db.mediaCache[ctx.chatId] = { kind, query: ctx.text, items, at: Date.now() };
+    const items = await searchYouTube(query, settings.media.searchLimit || 6);
+    if (!items.length) return fmt.warn('No Results', `No results found for *${query}*.`);
+    db.mediaCache[ctx.chatId] = { kind, query, items, at: Date.now() };
     scheduleSave('db', FILES.db, db);
-    return formatMediaResults(ctx.text, items, kind);
+    if (!sendAuthorized) return formatMediaResults(query, items, kind);
+    const dl = await downloadAuthorizedMedia(items[0].url, kind === 'video' ? 'video' : 'audio');
+    if (!dl.ok) return `${formatMediaResults(query, items, kind)}\n\n${fmt.warn('Not Sent', dl.reason)}`;
+    const card = fmt.cyan(kind === 'video' ? '🎬 VIDEO' : '🎵 AUDIO', `${fmt.kv('Title', items[0].title)}\n${fmt.kv('Channel', items[0].author)}\n${fmt.kv('Download', 'You confirmed you have permission to use this media.')}`);
+    return { mediaFile: { path: dl.path, kind: kind === 'video' ? 'video' : 'audio', caption: card, title: items[0].title }, text: card };
   } catch (err) {
     recordError('MEDIA_SEARCH', err);
     return fmt.err('Search Failed', `Could not search right now: ${err.message}`);
   }
 }
 
-register({ name: 'play', category: 'Music & Video', desc: 'Search music tracks and return results', usage: '.play <song name>', run: (ctx) => handleMediaSearch(ctx, 'music') });
+register({ name: 'play', category: 'Music & Video', desc: 'Search tracks, or send an authorized first result', usage: '.play <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'song', category: 'Music & Video', desc: 'Find song details and official links', usage: '.song <song name>', run: (ctx) => handleMediaSearch(ctx, 'music') });
-register({ name: 'music', category: 'Music & Video', desc: 'Search songs & audio tracks', usage: '.music <song name>', run: (ctx) => handleMediaSearch(ctx, 'music') });
+register({ name: 'music', category: 'Music & Video', desc: 'Search audio, or send an authorized first result', usage: '.music <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'mp3', category: 'Music & Video', desc: 'Search audio for authorized MP3 fetch', usage: '.mp3 <song name>', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'audio', category: 'Music & Video', desc: 'Search audio results', usage: '.audio <query>', run: (ctx) => handleMediaSearch(ctx, 'music') });
-register({ name: 'video', category: 'Music & Video', desc: 'Search videos and return official results', usage: '.video <video name>', run: (ctx) => handleMediaSearch(ctx, 'video') });
-register({ name: 'ytvideo', category: 'Music & Video', desc: 'Search YouTube videos', usage: '.ytvideo <video name>', run: (ctx) => handleMediaSearch(ctx, 'video') });
+register({ name: 'video', category: 'Music & Video', desc: 'Search videos, or send an authorized first result', usage: '.video <video name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'video') });
+register({ name: 'ytvideo', category: 'Music & Video', desc: 'Search or send an authorized YouTube video', usage: '.ytvideo <video name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'video') });
 register({ name: 'mp4', category: 'Music & Video', desc: 'Search MP4 videos for authorized fetch', usage: '.mp4 <video name>', run: (ctx) => handleMediaSearch(ctx, 'video') });
 register({ name: 'ytsearch', category: 'Music & Video', desc: 'Search YouTube catalog', usage: '.ytsearch <query>', aliases: ['yts'], run: (ctx) => handleMediaSearch(ctx, 'video') });
 
-register({ name: 'pick', category: 'Music & Video', desc: 'Select a numbered result from last search', usage: '.pick <1-6> [audio|video]', run: async (ctx) => {
+register({ name: 'pick', category: 'Music & Video', desc: 'Send a selected result you own or have permission to download', usage: '.pick <1-6> [audio|video] --i-own-it', run: async (ctx) => {
   const cached = db.mediaCache[ctx.chatId];
   if (!cached || !cached.items?.length) return fmt.warn('No Active Search', 'Run `.play <song>` or `.video <title>` first.');
+  if (!hasMediaRightsConfirmation(ctx)) return fmt.warn('Permission Required', 'Only download media you own or are licensed to use. Confirm with `.pick <number> audio|video --i-own-it`.');
   const idx = parseInt(ctx.args[0], 10);
   const item = cached.items.find((x) => x.index === idx);
   if (!item) return fmt.warn('Invalid Selection', `Choose a number from 1 to ${cached.items.length}.`);
   const kind = (ctx.args[1] || (cached.kind === 'video' ? 'video' : 'audio')).toLowerCase();
+  if (!['audio', 'video'].includes(kind)) return fmt.warn('Invalid Format', 'Choose `audio` or `video`.');
   const card = fmt.cyan(kind === 'video' ? '🎬 SELECTED VIDEO' : '🎵 SELECTED AUDIO', [
     fmt.kv('Title', item.title),
     fmt.kv('Channel', item.author),
     fmt.kv('Duration', item.duration),
     fmt.kv('Views', fmt.num(item.views)),
     fmt.kv('Official Link', item.url),
+    fmt.kv('Permission', 'You confirmed you own or are licensed to use this media.'),
   ].join('\n'));
   const dl = await downloadAuthorizedMedia(item.url, kind);
   if (!dl.ok) return `${card}\n\nℹ️ ${dl.reason}`;
@@ -3769,10 +3795,20 @@ async function sendFormattedReply(sock, chatId, quotedMsg, output) {
     }
     if (output.mediaFile) {
       const mf = output.mediaFile;
-      if (mf.kind === 'video') {
-        await sock.sendMessage(chatId, { video: { url: mf.path }, caption: mf.caption || '', mimetype: 'video/mp4' }, { quoted: quotedMsg });
-      } else {
-        await sock.sendMessage(chatId, { audio: { url: mf.path }, mimetype: 'audio/mpeg', ptt: false }, { quoted: quotedMsg });
+      try {
+        if (mf.kind === 'video') {
+          await sock.sendMessage(chatId, { video: { url: mf.path }, caption: mf.caption || '', mimetype: 'video/mp4' }, { quoted: quotedMsg });
+        } else {
+          const ext = path.extname(mf.path).toLowerCase();
+          const audioMime = ({ '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.opus': 'audio/ogg; codecs=opus', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.webm': 'audio/webm' })[ext] || 'audio/mpeg';
+          await sock.sendMessage(chatId, { audio: { url: mf.path }, mimetype: audioMime, ptt: false }, { quoted: quotedMsg });
+        }
+      } finally {
+        const mediaPath = path.resolve(mf.path);
+        const downloadRoot = `${path.resolve(DIRS.downloads)}${path.sep}`;
+        if (mediaPath.startsWith(downloadRoot)) {
+          try { fs.rmSync(mediaPath, { force: true }); } catch (err) { recordError('MEDIA_CLEANUP', err); }
+        }
       }
       db.stats.messagesOut++;
       scheduleSave('db', FILES.db, db);
@@ -4556,6 +4592,7 @@ function getDashboardHtml() {
     <section id="tab-media" class="tab hidden">
       <div class="card">
         <h3>YouTube Music & Video Search</h3>
+        <p style="font-size:12px;color:var(--muted);margin:-4px 0 14px">In WhatsApp, use <code>.music &lt;title&gt;</code> or <code>.video &lt;title&gt;</code>; authorized files can be sent with <code>--i-own-it</code>. Download only media you own or are licensed to use.</p>
         <div class="row" style="margin-bottom:14px">
           <input id="mediaQuery" placeholder="Search song or video title..." style="flex:1;min-width:220px" />
           <button class="btn btn-primary" onclick="searchMedia('music')">🎵 Search Music</button>
@@ -4678,6 +4715,7 @@ function getDashboardHtml() {
             <input id="setTz" placeholder="Asia/Karachi" />
             <label>Authorized Media Download</label>
             <select id="setMediaAuth"><option value="false">Disabled (Official Links Only)</option><option value="true">Enabled (Authorized Content Only)</option></select>
+            <div style="font-size:11px;color:var(--muted);margin-top:6px">Enable only if you will download content you own or have permission to use. Each WhatsApp download also requires an explicit <code>--i-own-it</code> confirmation.</div>
           </div>
         </div>
         <button class="btn btn-primary" style="margin-top:16px" onclick="saveSettings()">Save Settings</button>
@@ -5316,6 +5354,7 @@ async function runSelfTest() {
 
   const mathRes = safeEvalMath('(25 + 15) * 3 ^ 2');
   check('Safe math parser', mathRes === 360, `Result: ${mathRes}`);
+  check('Media delivery requires per-request rights confirmation', hasMediaRightsConfirmation({ args: ['--i-own-it'] }) && !hasMediaRightsConfirmation({ args: ['audio'] }));
 
   const baseCtx = { sock: null, msg: null, chatId: 'selftest', senderId: 'selftest-user', isGroup: false, isOwner: true, isAdmin: true, isBotAdmin: false, mentionedJids: [], quotedSender: '', startedAt: Date.now() };
   const sampleTests = [
@@ -5364,8 +5403,10 @@ async function runSelfTest() {
   const authorizedDownloadSetting = settings.media.authorizedDownload;
   settings.media.authorizedDownload = false;
   const blockedMedia = await downloadAuthorizedMedia('https://www.youtube.com/watch?v=authorization-check', 'audio');
+  const blockedExternalMedia = await downloadAuthorizedMedia('https://example.com/video.mp4', 'video');
   settings.media.authorizedDownload = authorizedDownloadSetting;
   check('Media downloads fail closed unless explicitly authorized', !blockedMedia.ok && blockedMedia.reason.toLowerCase().includes('authorized'));
+  check('Media downloader rejects non-YouTube sources', !blockedExternalMedia.ok && blockedExternalMedia.reason.includes('YouTube'));
 
   // Verify Baileys import loads cleanly
   await loadWaDeps();
