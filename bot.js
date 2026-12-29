@@ -105,13 +105,21 @@ function writeJsonAtomic(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
-const DEFAULT_WELCOME_TEMPLATE = '╭━━━💠 *NIAZI NEBULA • WELCOME* 💠━━━╮\n│ ✨ Assalam-o-Alaikum {user}\n│ 👥 {group} • {count} members\n│ 📜 Rules: .rules\n╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯';
+const DEFAULT_WELCOME_TEMPLATE = '╭━━━💠 *NIAZI NEBULA • WELCOME* 💠━━━╮\n│ ✨ Assalam-o-Alaikum {user}\n│ 👥 {group} • {count} members\n│ 📜 Commands: .help  •  Rules: .rules\n│ 🌐 Bot: https://github.com/g75317281-max/niazi-whatsapp-bot-v15\n╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯';
 const DEFAULT_GOODBYE_TEMPLATE = '╭━━━💠 *NIAZI NEBULA • GOODBYE* 💠━━━╮\n│ 👋 {user} left {group}\n│ 👥 Members remaining: {count}\n╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯';
 const PREVIOUS_DEFAULT_WELCOME_TEMPLATE = '╭─ ✦ *NIAZI • WELCOME* ─╮\n│ Assalam-o-Alaikum {user}\n│ Group: {group}\n│ Members: {count}\n│ Type .rules to see the group rules.\n╰────────────────────────╯';
 const PREVIOUS_DEFAULT_GOODBYE_TEMPLATE = '╭─ ✦ *NIAZI • GOODBYE* ─╮\n│ {user} left {group}\n│ Members remaining: {count}\n╰────────────────────────╯';
 const LEGACY_WELCOME_TEMPLATE = '╭━━━✦ *WELCOME* ✦━━━╮\n┃ 👋 Assalam-o-Alaikum {user}\n┃ 🏠 Group: {group}\n┃ 👥 Members: {count}\n┃ 📜 Type .rules for group rules\n╰━━━━━━━━━━━━━━━━━━╯';
 const LEGACY_GOODBYE_TEMPLATE = '╭━━━✦ *GOODBYE* ✦━━━╮\n┃ 👋 {user} left {group}\n┃ 👥 Remaining: {count}\n╰━━━━━━━━━━━━━━━━━━╯';
 const MEDIA_SPEED_PROFILES = Object.freeze({ fast: 4, balanced: 2, saver: 1 });
+const OWNER_GITHUB_URL = 'https://github.com/g75317281-max/niazi-whatsapp-bot-v15';
+const MODERATION_NOTICE_COOLDOWN_MS = 30_000;
+const GROUP_BROADCAST_COOLDOWN_MS = 10 * 60_000;
+const MAX_GROUP_BROADCAST_MENTIONS = 20;
+
+function getPublicOwnerBio() {
+  return `${settings.ownerName || 'NIAZI G'} builds this WhatsApp bot and enjoys programming and learning technology responsibly.`;
+}
 
 function createDefaultSettings() {
   return {
@@ -149,7 +157,7 @@ function createDefaultSettings() {
     moderation: {
       defaultWelcome: true,
       defaultGoodbye: true,
-      defaultAntiLink: false,
+      defaultAntiLink: true,
       defaultAntiSpam: true,
       floodLimit: 6,
       floodWindowMs: 8000,
@@ -979,16 +987,24 @@ async function searchYouTube(query, limit = settings.media.searchLimit || 4) {
 function formatMediaResults(query, items, kind = 'music') {
   const icon = kind === 'video' ? '🎬' : '🎵';
   const rows = items.map((v) => (
-    `*${v.index}.* ${v.title}\n` +
-    `   👤 ${v.author} • ⏱ ${v.duration} • 👁 ${fmt.num(v.views)}\n` +
-    `   🔗 ${v.url}`
+    `│ *${v.index}. ${v.title}*\n` +
+    `│ ${v.author} • ${v.duration} • ${fmt.num(v.views)} views\n` +
+    `│ ${v.url}`
   )).join('\n\n');
   const note = settings.media.authorizedDownload && envTools.ytdlp
-    ? `Quick send: \`.${kind === 'video' ? 'video' : 'music'} <query> --i-own-it\` sends the first result you have permission to use. To choose another result: \`.pick <num> ${kind === 'video' ? 'video' : 'audio'} --i-own-it\`.`
+    ? `Quick send: \`.${kind === 'video' ? 'video <query>' : 'music <song>'} --i-own-it\` or \`.download ${kind === 'video' ? 'video <title>' : 'audio <song>'} --i-own-it\`. Choose a result with \`.pick <num> ${kind === 'video' ? 'video' : 'audio'} --i-own-it\`.`
     : !settings.media.authorizedDownload
       ? 'Download is OFF. Enable Authorized Media Download in the local dashboard, only for media you own or may download. Official links shown.'
       : 'yt-dlp is missing. Termux: pkg install python ffmpeg && python -m pip install -U yt-dlp. Official links shown.';
-  return fmt.cyan(`${icon} ${kind.toUpperCase()} RESULTS`, `Query: *${query}*\n\n${rows}\n\n${fmt.hr()}\nℹ️ ${note}`);
+  return fmt.truncate([
+    `╭━━━💠 *NIAZI NEBULA • ${icon} ${kind.toUpperCase()}* 💠━━━╮`,
+    `│ 🔎 ${query}`,
+    '│',
+    rows,
+    '│',
+    `│ ℹ️ ${note}`,
+    '╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯',
+  ].join('\n'));
 }
 
 function hasMediaRightsConfirmation(ctx) {
@@ -1005,7 +1021,7 @@ function getMediaSearchQuery(args) {
 
 function buildYtDlpArgs(videoUrl, kind, outputTemplate) {
   const profile = Object.hasOwn(MEDIA_SPEED_PROFILES, settings.media.speedProfile) ? settings.media.speedProfile : 'fast';
-  const common = ['--no-playlist', '--concurrent-fragments', String(getMediaConcurrency(profile)), '-o', outputTemplate];
+  const common = ['--no-playlist', '--concurrent-fragments', String(getMediaConcurrency(profile)), '--buffer-size', '16K', '--retries', '2', '--fragment-retries', '2', '-o', outputTemplate];
   if (kind === 'video') {
     const maxMB = settings.media.maxVideoMB || 50;
     if (envTools.ffmpeg) {
@@ -1013,8 +1029,8 @@ function buildYtDlpArgs(videoUrl, kind, outputTemplate) {
     }
     return ['-f', `best[ext=mp4][filesize<${maxMB}M]/best[ext=mp4]`, ...common, videoUrl];
   }
-  const audioArgs = ['-f', 'bestaudio/best'];
-  if (envTools.ffmpeg) {
+  const audioArgs = ['-f', kind === 'mp3' ? 'bestaudio/best' : 'bestaudio[ext=m4a]/bestaudio/best'];
+  if (kind === 'mp3' && envTools.ffmpeg) {
     audioArgs.push('-x', '--audio-format', 'mp3', '--audio-quality', settings.media.defaultAudioBitrate || '128K');
   }
   return [...audioArgs, ...common, videoUrl];
@@ -1040,7 +1056,7 @@ function explainYtDlpError(err, kind) {
 }
 
 async function downloadAuthorizedMedia(videoUrl, kind = 'audio') {
-  if (!['audio', 'video'].includes(kind)) {
+  if (!['audio', 'mp3', 'video'].includes(kind)) {
     return { ok: false, reason: 'Choose audio or video format.' };
   }
   let parsedUrl;
@@ -1059,6 +1075,9 @@ async function downloadAuthorizedMedia(videoUrl, kind = 'audio') {
     return { ok: false, reason: 'yt-dlp is not installed on this device. Termux: pkg install python && pip install yt-dlp' };
   }
   const safeId = crypto.randomBytes(6).toString('hex');
+  if (kind === 'mp3' && !envTools.ffmpeg) {
+    return { ok: false, reason: 'MP3 conversion needs ffmpeg. In Termux run `pkg install ffmpeg`; `.music` can send M4A audio without conversion.' };
+  }
   const maxMB = kind === 'video' ? (settings.media.maxVideoMB || 50) : (settings.media.maxAudioMB || 20);
   const outTpl = path.join(DIRS.downloads, `niazi-${safeId}.%(ext)s`);
   const args = buildYtDlpArgs(videoUrl, kind, outTpl);
@@ -1255,6 +1274,7 @@ register({ name: 'owner', category: 'Core & System', desc: 'Show bot owner detai
   fmt.kv('Owners Set', settings.ownerNumbers.length ? settings.ownerNumbers.length : 'None configured yet'),
   fmt.kv('Mode', settings.mode),
 ].join('\n')) });
+register({ name: 'jerry', category: 'Core & System', desc: 'Show the public bot-owner introduction and project link', usage: '.jerry', run: async () => fmt.cyan('ABOUT THE BOT OWNER', `${getPublicOwnerBio()}\n\nProject: ${OWNER_GITHUB_URL}\nCommands: \`.help\``) });
 register({ name: 'ping', category: 'Core & System', desc: 'Check bot response latency', aliases: ['p'], run: async (ctx) => {
   const latency = Math.max(1, Date.now() - (ctx.startedAt || Date.now()));
   return fmt.ok('PONG!', [
@@ -1695,7 +1715,7 @@ async function handleMediaSearch(ctx, kind = 'music') {
     db.mediaCache[ctx.chatId] = { kind, query, items, at: Date.now() };
     scheduleSave('db', FILES.db, db);
     if (!sendAuthorized) return formatMediaResults(query, items, kind);
-    const dl = await downloadAuthorizedMedia(items[0].url, kind === 'video' ? 'video' : 'audio');
+    const dl = await downloadAuthorizedMedia(items[0].url, kind === 'video' ? 'video' : (ctx.commandName === 'mp3' ? 'mp3' : 'audio'));
     if (!dl.ok) return `${formatMediaResults(query, items, kind)}\n\n${fmt.warn('Not Sent', dl.reason)}`;
     const card = fmt.cyan(kind === 'video' ? '🎬 VIDEO' : '🎵 AUDIO', `${fmt.kv('Title', items[0].title)}\n${fmt.kv('Channel', items[0].author)}\n${fmt.kv('Download', 'You confirmed you have permission to use this media.')}`);
     return { mediaFile: { path: dl.path, kind: kind === 'video' ? 'video' : 'audio', caption: card, title: items[0].title }, text: card };
@@ -1705,10 +1725,41 @@ async function handleMediaSearch(ctx, kind = 'music') {
   }
 }
 
+async function handleDirectMediaDownload(ctx) {
+  const kind = String(ctx.args?.[0] || '').toLowerCase();
+  if (!['audio', 'music', 'video'].includes(kind)) {
+    return fmt.warn('Usage', `Use \`${settings.prefix}download audio <song name> --i-own-it\` or \`${settings.prefix}download video <title> --i-own-it\`.`);
+  }
+  if (!hasMediaRightsConfirmation(ctx)) {
+    return fmt.warn('Permission Required', 'Only fetch media you own or are licensed to use. Confirm with `--i-own-it`.');
+  }
+  if (!settings.media.authorizedDownload) {
+    return fmt.warn('Download Disabled', 'Enable Authorized Media Download in dashboard Settings only for content you own or have permission to use.');
+  }
+  if (!envTools.ytdlp) {
+    return fmt.warn('Downloader Missing', 'Install Termux tools with `pkg install python ffmpeg` then `python -m pip install -U yt-dlp`.');
+  }
+  const mediaKind = kind === 'video' ? 'video' : 'music';
+  const query = getMediaSearchQuery(ctx.args.slice(1));
+  if (!query) return fmt.warn('Usage', `Add a song/title after \`${kind}\`, then confirm rights with \`--i-own-it\`.`);
+  try {
+    const [item] = await searchYouTube(query, 1);
+    if (!item) return fmt.warn('No Results', `No YouTube result found for *${query}*.`);
+    const dl = await downloadAuthorizedMedia(item.url, mediaKind === 'video' ? 'video' : 'audio');
+    if (!dl.ok) return fmt.warn('Download Not Sent', dl.reason);
+    const card = fmt.cyan(mediaKind === 'video' ? 'VIDEO READY' : 'MUSIC READY', `${fmt.kv('Title', item.title)}\n${fmt.kv('Channel', item.author)}\n${fmt.kv('Rights', 'You confirmed you own or are licensed to use this media.')}`);
+    return { mediaFile: { path: dl.path, kind: mediaKind === 'video' ? 'video' : 'audio', caption: card, title: item.title }, text: card };
+  } catch (err) {
+    recordError('MEDIA_DIRECT_DOWNLOAD', err);
+    return fmt.err('Download Failed', `Could not find or fetch that media: ${err.message}`);
+  }
+}
+
 register({ name: 'play', category: 'Music & Video', desc: 'Search tracks; optionally send first result you own/license', usage: '.play <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'song', category: 'Music & Video', desc: 'Find song details and official links', usage: '.song <song name>', run: (ctx) => handleMediaSearch(ctx, 'music') });
-register({ name: 'music', category: 'Music & Video', desc: 'Search audio; optionally send first result you own/license', usage: '.music <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
-register({ name: 'mp3', category: 'Music & Video', desc: 'Search audio for authorized MP3 fetch', usage: '.mp3 <song name>', run: (ctx) => handleMediaSearch(ctx, 'music') });
+register({ name: 'music', category: 'Music & Video', desc: 'Search audio, or send first result you own/license', usage: '.music <song name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'music') });
+register({ name: 'download', category: 'Music & Video', desc: 'Search and send authorized audio/video in one command', usage: '.download <audio|video> <name> --i-own-it', run: handleDirectMediaDownload });
+register({ name: 'mp3', category: 'Music & Video', desc: 'Search and send an MP3 you own or may download', usage: '.mp3 <song name> --i-own-it', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'audio', category: 'Music & Video', desc: 'Search audio results', usage: '.audio <query>', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'video', category: 'Music & Video', desc: 'Search videos, or send an authorized first result', usage: '.video <video name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'video') });
 register({ name: 'ytvideo', category: 'Music & Video', desc: 'Search or send an authorized YouTube video', usage: '.ytvideo <video name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'video') });
@@ -2227,14 +2278,22 @@ register({ name: 'poll', category: 'Group Management', desc: 'Create WhatsApp po
 } });
 register({ name: 'tagall', category: 'Group Management', desc: 'Tag all group members with message', usage: '.tagall [message]', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
-  const members = (ctx.groupMeta?.participants || []).map((p) => p.id);
-  const body = `${ctx.text ? `📢 *${ctx.text}*\n\n` : ''}${members.map((m) => `@${m.split('@')[0]}`).join(' ')}`;
-  return { mentions: members, text: fmt.cyan(`TAG ALL (${members.length})`, body) };
+  if (!reserveGroupBroadcast(ctx.chatId)) return fmt.warn('Broadcast Cooldown', 'To help protect this group and bot account, wait 10 minutes between all-member mentions.');
+  const allMembers = [...new Set((ctx.groupMeta?.participants || []).map((p) => p.id).filter((id) => typeof id === 'string' && id.includes('@')))];
+  const members = allMembers.slice(0, MAX_GROUP_BROADCAST_MENTIONS);
+  if (!members.length) return fmt.warn('No Members', 'Group participant list is not available.');
+  const omitted = allMembers.length - members.length;
+  const body = `${ctx.text ? `📢 *${ctx.text}*\n\n` : ''}${members.map((m) => `@${m.split('@')[0]}`).join(' ')}${omitted ? `\n\n_${omitted} more member(s) not tagged to reduce spam risk._` : ''}`;
+  return { mentions: members, text: fmt.cyan(`TAG GROUP (${members.length}/${allMembers.length})`, body) };
 } });
 register({ name: 'hidetag', category: 'Group Management', desc: 'Send announcement silently mentioning all', usage: '.hidetag <message>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
-  const members = (ctx.groupMeta?.participants || []).map((p) => p.id);
-  return { mentions: members, text: ctx.text || '📢 Attention everyone!' };
+  if (!ctx.text) return fmt.warn('Usage', `Example: \`${settings.prefix}hidetag Group announcement\``);
+  const allMembers = [...new Set((ctx.groupMeta?.participants || []).map((p) => p.id).filter((id) => typeof id === 'string' && id.includes('@')))];
+  const members = allMembers.slice(0, MAX_GROUP_BROADCAST_MENTIONS);
+  if (!members.length) return fmt.warn('No Members', 'Group participant list is not available.');
+  if (!reserveGroupBroadcast(ctx.chatId)) return fmt.warn('Broadcast Cooldown', 'To help protect this group and bot account, wait 10 minutes between all-member mentions.');
+  return { mentions: members, text: `${fmt.cyan('GROUP ANNOUNCEMENT', ctx.text)}${allMembers.length > members.length ? `\n_${allMembers.length - members.length} more member(s) not tagged to reduce spam risk._` : ''}` };
 } });
 register({ name: 'tagadmin', category: 'Group Management', desc: 'Tag all group admins', perm: 'group', run: async (ctx) => {
   const err = requireGroup(ctx); if (err) return err;
@@ -2244,14 +2303,27 @@ register({ name: 'tagadmin', category: 'Group Management', desc: 'Tag all group 
 register({ name: 'announce', category: 'Group Management', desc: 'Post formatted group announcement', usage: '.announce <message>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
   if (!ctx.text) return fmt.warn('Usage', 'Example: `.announce Meeting at 8 PM`');
-  const members = (ctx.groupMeta?.participants || []).map((p) => p.id);
-  return { mentions: members, text: fmt.cyan('📢 ANNOUNCEMENT', ctx.text) };
+  return fmt.cyan('📢 ANNOUNCEMENT', ctx.text);
 } });
-register({ name: 'antilink', category: 'Group Management', desc: 'Toggle group link filtering', usage: '.antilink <on|off>', perm: 'admin', run: async (ctx) => {
+register({ name: 'antilink', category: 'Group Management', desc: 'Toggle link filtering here, or globally as owner', usage: '.antilink <on|off> | .antilink all <on|off>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
+  if ((ctx.args?.[0] || '').toLowerCase() === 'all') {
+    if (!ctx.isOwner) return fmt.err('Owner Only', 'Only the bot owner can change anti-link for every saved group.');
+    const enabled = parseToggle(ctx.args[1], settings.moderation.defaultAntiLink);
+    if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}antilink all on\` or \`${settings.prefix}antilink all off\`.`);
+    let updated = 0;
+    for (const groupId of Object.keys(db.groups || {})) {
+      getGroupConfig(groupId).antiLink = enabled;
+      updated++;
+    }
+    settings.moderation.defaultAntiLink = enabled;
+    scheduleSave('settings', FILES.settings, settings);
+    scheduleSave('db', FILES.db, db);
+    return fmt.ok('Global Anti-Link', `Link filtering is now *${enabled ? 'ON' : 'OFF'}* for ${updated} saved group(s) and as the default for new groups.`);
+  }
   const gc = getGroupConfig(ctx.chatId);
   const enabled = parseToggle(ctx.args[0], gc.antiLink);
-  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}antilink on\` or \`${settings.prefix}antilink off\`.`);
+  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}antilink on|off\` here, or owner-only \`${settings.prefix}antilink all on|off\`.`);
   gc.antiLink = enabled;
   scheduleSave('db', FILES.db, db);
   return fmt.ok('Anti-Link', `Anti-Link filter is now *${gc.antiLink ? 'ON' : 'OFF'}*.`);
@@ -3957,6 +4029,33 @@ function isOwnerJid(jid) {
 }
 
 const floodTracker = new Map();
+const moderationNoticeTimes = new Map();
+const groupBroadcastTimes = new Map();
+
+function isRateLimitedNotice(chatId, senderId, topic, now = Date.now()) {
+  const key = `${chatId}:${senderId}:${topic}`;
+  const previous = moderationNoticeTimes.get(key) || 0;
+  moderationNoticeTimes.set(key, now);
+  if (moderationNoticeTimes.size > 2000) {
+    for (const [entry, at] of moderationNoticeTimes) {
+      if (now - at > MODERATION_NOTICE_COOLDOWN_MS * 2) moderationNoticeTimes.delete(entry);
+    }
+  }
+  return now - previous < MODERATION_NOTICE_COOLDOWN_MS;
+}
+
+function reserveGroupBroadcast(chatId, now = Date.now()) {
+  const previous = groupBroadcastTimes.get(chatId) || 0;
+  if (now - previous < GROUP_BROADCAST_COOLDOWN_MS) return false;
+  groupBroadcastTimes.set(chatId, now);
+  if (groupBroadcastTimes.size > 1000) {
+    for (const [id, at] of groupBroadcastTimes) {
+      if (now - at > GROUP_BROADCAST_COOLDOWN_MS * 2) groupBroadcastTimes.delete(id);
+    }
+  }
+  return true;
+}
+
 function checkFlood(chatId, senderId) {
   const key = `${chatId}:${senderId}`;
   const now = Date.now();
@@ -3987,6 +4086,14 @@ function extractMessageText(msg) {
     m.listResponseMessage?.title ||
     ''
   ).trim();
+}
+
+function containsGroupLink(text) {
+  return /(?:https?:\/\/|www\.|chat\.whatsapp\.com\/|wa\.me\/)/i.test(String(text || ''));
+}
+
+function isOwnerBioTrigger(text) {
+  return /^jerry[.!?]*$/i.test(String(text || '').trim());
 }
 
 async function downloadQuotedMedia(msg, typeFilter = '') {
@@ -4115,11 +4222,17 @@ async function handleIncomingMessage(sock, msg) {
     const gc = getGroupConfig(chatId);
 
     // Anti-link moderation (skip admins & owners)
-    if (groupMeta && gc.antiLink && !isAdmin && !isOwner && /https?:\/\/|chat\.whatsapp\.com|wa\.me/i.test(body)) {
+    if (groupMeta && gc.antiLink && !isAdmin && !isOwner && containsGroupLink(body)) {
       if (isBotAdmin) {
-        try { await sock.sendMessage(chatId, { delete: msg.key }); } catch {}
+        try { await sock.sendMessage(chatId, { delete: msg.key }); }
+        catch (err) { recordError('ANTILINK_DELETE', err); }
       }
-      await sock.sendMessage(chatId, { text: fmt.warn('ANTI-LINK', `@${senderId.split('@')[0]}, links are not permitted in this group.`), mentions: [senderId] });
+      if (!isRateLimitedNotice(chatId, senderId, 'antilink')) {
+        try {
+          const suffix = isBotAdmin ? '' : ' Ask an admin to make the bot a group admin so it can delete links.';
+          await sock.sendMessage(chatId, { text: fmt.warn('ANTI-LINK WARNING', `@${senderId.split('@')[0]}, links are not allowed here.${suffix}`), mentions: [senderId] });
+        } catch (err) { recordError('ANTILINK_WARNING', err); }
+      }
       return;
     }
 
@@ -4128,15 +4241,24 @@ async function handleIncomingMessage(sock, msg) {
       const list = db.badWords[chatId] || [];
       const low = body.toLowerCase();
       if (list.some((w) => w && low.includes(w))) {
-        if (isBotAdmin) { try { await sock.sendMessage(chatId, { delete: msg.key }); } catch {} }
-        await sock.sendMessage(chatId, { text: fmt.warn('MODERATION', `@${senderId.split('@')[0]}, please keep chat respectful.`), mentions: [senderId] });
+        if (isBotAdmin) {
+          try { await sock.sendMessage(chatId, { delete: msg.key }); }
+          catch (err) { recordError('BADWORD_DELETE', err); }
+        }
+        if (!isRateLimitedNotice(chatId, senderId, 'badword')) {
+          try { await sock.sendMessage(chatId, { text: fmt.warn('MODERATION', `@${senderId.split('@')[0]}, please keep chat respectful.`), mentions: [senderId] }); }
+          catch (err) { recordError('BADWORD_WARNING', err); }
+        }
         return;
       }
     }
 
     // Anti-flood protection
     if (groupMeta && gc.antiFlood && gc.antiSpam && !isAdmin && !isOwner && checkFlood(chatId, senderId)) {
-      await sock.sendMessage(chatId, { text: fmt.warn('ANTI-FLOOD', `@${senderId.split('@')[0]}, please slow down!`), mentions: [senderId] });
+      if (!isRateLimitedNotice(chatId, senderId, 'antiflood')) {
+        try { await sock.sendMessage(chatId, { text: fmt.warn('ANTI-FLOOD', `@${senderId.split('@')[0]}, please slow down!`), mentions: [senderId] }); }
+        catch (err) { recordError('ANTIFLOOD_WARNING', err); }
+      }
       return;
     }
   }
@@ -4221,7 +4343,7 @@ async function handleIncomingMessage(sock, msg) {
     }
 
     try {
-      const mediaCommand = ['play', 'song', 'music', 'mp3', 'audio', 'video', 'ytvideo', 'mp4', 'ytsearch', 'pick'].includes(cmd.name);
+      const mediaCommand = ['play', 'song', 'music', 'download', 'mp3', 'audio', 'video', 'ytvideo', 'mp4', 'ytsearch', 'pick'].includes(cmd.name);
       if (mediaCommand && typeof sock.sendPresenceUpdate === 'function') {
         try { await sock.sendPresenceUpdate('composing', chatId); } catch {}
       }
@@ -4235,7 +4357,7 @@ async function handleIncomingMessage(sock, msg) {
       recordError(`CMD:${cmd.name}`, err);
       await sendFormattedReply(sock, chatId, msg, fmt.err('Command Error', `Failed executing \`.${cmd.name}\`: ${err.message}`));
     } finally {
-      if (['play', 'song', 'music', 'mp3', 'audio', 'video', 'ytvideo', 'mp4', 'ytsearch', 'pick'].includes(cmd.name) && typeof sock.sendPresenceUpdate === 'function') {
+      if (['play', 'song', 'music', 'download', 'mp3', 'audio', 'video', 'ytvideo', 'mp4', 'ytsearch', 'pick'].includes(cmd.name) && typeof sock.sendPresenceUpdate === 'function') {
         try { await sock.sendPresenceUpdate('paused', chatId); } catch {}
       }
     }
@@ -4249,6 +4371,11 @@ async function handleIncomingMessage(sock, msg) {
       await sendFormattedReply(sock, chatId, msg, resp);
       return;
     }
+  }
+
+  if (isOwnerBioTrigger(body) && !isRateLimitedNotice(chatId, 'jerry-trigger', 'owner-bio')) {
+    await sendFormattedReply(sock, chatId, msg, fmt.cyan('ABOUT THE BOT OWNER', `${getPublicOwnerBio()}\n\nProject: ${OWNER_GITHUB_URL}\nCommands: \`.help\``));
+    return;
   }
 
   // Group AI mention trigger
@@ -4278,15 +4405,17 @@ async function handleGroupParticipants(sock, event) {
   if (!participantIds.length) return;
   try {
     const meta = await sock.groupMetadata(id);
-    for (const participantId of participantIds) {
-      const tpl = isWelcome ? gc.welcomeText : gc.goodbyeText;
-      const text = String(tpl)
-        .replace(/\{user\}/g, `@${participantId.split('@')[0]}`)
-        .replace(/\{group\}/g, meta.subject || 'Group')
-        .replace(/\{count\}/g, String(meta.participants?.length || '?'));
-      await sock.sendMessage(id, { text, mentions: [participantId] });
-      db.stats.messagesOut++;
-    }
+    const mentions = participantIds.length <= 8 ? participantIds : [];
+    const users = mentions.length
+      ? mentions.map((participantId) => `@${participantId.split('@')[0]}`).join(', ')
+      : (isWelcome ? 'our new members' : 'a member');
+    const tpl = isWelcome ? gc.welcomeText : gc.goodbyeText;
+    const text = String(tpl)
+      .replace(/\{user\}/g, users)
+      .replace(/\{group\}/g, meta.subject || 'Group')
+      .replace(/\{count\}/g, String(meta.participants?.length || '?'));
+    await sock.sendMessage(id, { text, mentions });
+    db.stats.messagesOut++;
     scheduleSave('db', FILES.db, db);
     return participantIds.length;
   } catch (err) {
@@ -5704,18 +5833,39 @@ async function runSelfTest() {
 
   check('Command count >= 800', commands.size >= 800, `Registered: ${commands.size} unique primary commands`);
   const defaultSettings = createDefaultSettings();
-  check('Default group welcome theme uses NIAZI NEBULA branding', defaultSettings.moderation.welcomeTemplate.includes('NIAZI NEBULA • WELCOME') && defaultSettings.moderation.goodbyeTemplate.includes('NIAZI NEBULA • GOODBYE'));
+  check('Default group welcome theme includes NEBULA, commands, and project link', defaultSettings.moderation.welcomeTemplate.includes('NIAZI NEBULA • WELCOME') && defaultSettings.moderation.welcomeTemplate.includes('.help') && defaultSettings.moderation.welcomeTemplate.includes('github.com/g75317281-max/niazi-whatsapp-bot-v15') && defaultSettings.moderation.goodbyeTemplate.includes('NIAZI NEBULA • GOODBYE'));
+  check('New groups default to anti-link protection', defaultSettings.moderation.defaultAntiLink === true);
   check('Default music result count is compact', defaultSettings.media.searchLimit === 4);
   check('Every registered command has a handler', [...commands.values()].every((command) => typeof command.run === 'function'));
   check('Zero duplicate commands', commands.size === [...categories.values()].flat().length, `Categories sum: ${[...categories.values()].flat().length}`);
   check('VV1–VV100 all registered', Array.from({ length: 100 }, (_, i) => commands.has(`vv${i + 1}`)).every(Boolean));
-  check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','mediaspeed','sticker','toimg','weather','translate','ai','group','groupstats','mywarns','deletionnotice','welcome','welcometest','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
+  check('Core required commands present', ['menu','allmenu','vv','help','owner','jerry','ping','alive','info','status','settings','play','song','music','download','video','audio','mediaspeed','sticker','toimg','weather','translate','ai','group','groupstats','mywarns','deletionnotice','welcome','welcometest','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
   check('Group commands stay available in private mode', canRunCommandInMode('private', false, true) && !canRunCommandInMode('private', false, false));
   check('Group moderation requires admin access', commands.get('kick').perm === 'admin' && commands.get('deletionnotice').perm === 'admin');
 
   const mathRes = safeEvalMath('(25 + 15) * 3 ^ 2');
   check('Safe math parser', mathRes === 360, `Result: ${mathRes}`);
   check('Media delivery requires per-request rights confirmation', hasMediaRightsConfirmation({ args: ['--i-own-it'] }) && !hasMediaRightsConfirmation({ args: ['audio'] }));
+  check('Direct media command refuses unconfirmed downloads before search', (await handleDirectMediaDownload({ args: ['audio', 'test song'] })).includes('PERMISSION REQUIRED'));
+  const priorDirectDownloadAuthorization = settings.media.authorizedDownload;
+  const priorDirectYtdlp = envTools.ytdlp;
+  settings.media.authorizedDownload = false;
+  const directDownloadDisabled = await handleDirectMediaDownload({ args: ['audio', 'test song', '--i-own-it'] });
+  settings.media.authorizedDownload = true;
+  envTools.ytdlp = false;
+  const directDownloaderMissing = await handleDirectMediaDownload({ args: ['audio', 'test song', '--i-own-it'] });
+  settings.media.authorizedDownload = priorDirectDownloadAuthorization;
+  envTools.ytdlp = priorDirectYtdlp;
+  check('Direct download clearly blocks disabled authorization and missing yt-dlp', directDownloadDisabled.includes('DOWNLOAD DISABLED') && directDownloaderMissing.includes('DOWNLOADER MISSING'));
+  const ownerIntro = await commands.get('jerry').run();
+  check('Owner introduction shares project link without sensitive biography fields', ownerIntro.includes(OWNER_GITHUB_URL) && !/\b(?:17|hamza|pathan|hacking)\b/i.test(ownerIntro));
+  check('Jerry keyword trigger is exact to prevent accidental group replies', isOwnerBioTrigger('Jerry') && isOwnerBioTrigger('jerry!') && !isOwnerBioTrigger('Jerry is here'));
+  check('Group link detector catches standard links and invite links', containsGroupLink('www.example.com') && containsGroupLink('chat.whatsapp.com/abc') && !containsGroupLink('hello friends'));
+  const rateLimitGroup = `selftest-ratelimit-${process.pid}`;
+  const rateLimitNow = Date.now();
+  check('First moderation notice is allowed and repeats are throttled', !isRateLimitedNotice(rateLimitGroup, 'member', 'antilink', rateLimitNow) && isRateLimitedNotice(rateLimitGroup, 'member', 'antilink', rateLimitNow + 1));
+  const broadcastGroup = `${rateLimitGroup}-broadcast`;
+  check('All-member mention cooldown blocks repeated broadcasts', reserveGroupBroadcast(broadcastGroup, rateLimitNow) && !reserveGroupBroadcast(broadcastGroup, rateLimitNow + 1) && reserveGroupBroadcast(broadcastGroup, rateLimitNow + GROUP_BROADCAST_COOLDOWN_MS + 1));
 
   const baseCtx = { sock: null, msg: null, chatId: 'selftest', senderId: 'selftest-user', isGroup: false, isOwner: true, isAdmin: true, isBotAdmin: false, mentionedJids: [], quotedSender: '', startedAt: Date.now() };
   const sampleTests = [
@@ -5724,7 +5874,7 @@ async function runSelfTest() {
     ['bmi', '70 175'], ['zakat', '1000000'], ['uuid', ''], ['dice', ''],
     ['cricket', ''], ['iqbal', ''], ['valemail', 'user@example.com'], ['valpkphone', '03001234567'],
     ['palcyberpunk', ''], ['table7', ''], ['hellojs', ''], ['timekarachi', ''], ['phhello', ''],
-    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''], ['mediaspeed', ''], ['welcometest', ''],
+    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''], ['mediaspeed', ''], ['welcometest', ''], ['jerry', ''], ['download', 'audio Song'],
     ['fixcheck', ''], ['repaircheck', ''], ['diagnose', ''], ['help', 'play'], ['help', 'all'],
   ];
   for (const [cmdName, argStr] of sampleTests) {
@@ -5748,6 +5898,15 @@ async function runSelfTest() {
   const myWarnings = await commands.get('mywarns').run(groupCtx);
   check('Group stats report members and admins', groupStats.includes('Members') && groupStats.includes('Admins'));
   check('My warnings shows group warning status', myWarnings.includes('Warnings:'));
+  const priorDefaultAntiLink = settings.moderation.defaultAntiLink;
+  const globalGroupIds = [`selftest-global-link-a-${process.pid}@g.us`, `selftest-global-link-b-${process.pid}@g.us`];
+  for (const groupId of globalGroupIds) db.groups[groupId] = { antiLink: false };
+  const globalLinkResult = await commands.get('antilink').run({ ...groupCtx, isOwner: true, isAdmin: false, args: ['all', 'on'] });
+  check('Owner can enable anti-link in saved and future groups', globalLinkResult.includes('saved group(s)') && settings.moderation.defaultAntiLink && globalGroupIds.every((groupId) => db.groups[groupId].antiLink));
+  const deniedGlobalLinkResult = await commands.get('antilink').run({ ...groupCtx, isOwner: false, isAdmin: true, args: ['all', 'off'] });
+  check('Group admins cannot alter anti-link settings in every group', deniedGlobalLinkResult.includes('OWNER ONLY') && settings.moderation.defaultAntiLink);
+  for (const groupId of globalGroupIds) delete db.groups[groupId];
+  settings.moderation.defaultAntiLink = priorDefaultAntiLink;
   const deletionGroup = getGroupConfig(groupCtx.chatId);
   check('Deletion notice defaults off', deletionGroup.deletionNotice === false);
   const toggleNotice = await commands.get('deletionnotice').run({ ...groupCtx, isAdmin: true, args: ['on'], text: 'on' });
@@ -5780,6 +5939,37 @@ async function runSelfTest() {
   check('Disabled welcome setting suppresses join notice', participantNotices.length === 2);
   await handleGroupParticipants(mockGroupSocket, { id: groupCtx.chatId, action: 'remove', participants: ['923001234567@s.whatsapp.net'] });
   check('Enabled goodbye event sends goodbye template', participantNotices.length === 3 && participantNotices[2].text.includes('Goodbye @923001234567 from NIAZI Test Group; members: 2'));
+  welcomeGroup.welcome = true;
+  await handleGroupParticipants(mockGroupSocket, { id: groupCtx.chatId, action: 'add', participants: Array.from({ length: 12 }, (_, index) => `${923001234500 + index}@s.whatsapp.net`) });
+  check('Bulk join welcome sends one non-spam notice without mass tagging', participantNotices.length === 4 && participantNotices[3].mentions.length === 0 && participantNotices[3].text.includes('our new members'));
+  const linkTestGroupId = `selftest-link-${process.pid}@g.us`;
+  getGroupConfig(linkTestGroupId).antiLink = true;
+  const linkSideEffects = [];
+  const linkTestSocket = {
+    user: { id: 'bot@s.whatsapp.net' },
+    groupMetadata: async () => ({ participants: [{ id: 'bot@s.whatsapp.net', admin: 'admin' }, { id: 'member@s.whatsapp.net' }] }),
+    sendMessage: async (chatId, payload) => linkSideEffects.push({ chatId, ...payload }),
+  };
+  const linkTestMessage = (id) => ({
+    key: { remoteJid: linkTestGroupId, participant: 'member@s.whatsapp.net', id, fromMe: false },
+    message: { conversation: 'https://spam.example/invite' },
+  });
+  await handleIncomingMessage(linkTestSocket, linkTestMessage('link-one'));
+  await handleIncomingMessage(linkTestSocket, linkTestMessage('link-two'));
+  check('Anti-link deletes every offending message but throttles warning replies', linkSideEffects.filter((item) => item.delete).length === 2 && linkSideEffects.filter((item) => item.text?.includes('ANTI-LINK WARNING')).length === 1);
+  delete db.groups[linkTestGroupId];
+  const massMentionCtx = {
+    ...groupCtx,
+    isAdmin: true,
+    text: 'Important update',
+    groupMeta: { participants: Array.from({ length: 35 }, (_, index) => ({ id: `member${index}@s.whatsapp.net` })) },
+  };
+  const tagAllResult = await commands.get('tagall').run(massMentionCtx);
+  const repeatedTagResult = await commands.get('hidetag').run(massMentionCtx);
+  check('Group-wide mention is capped and repeat broadcasts are throttled', tagAllResult.mentions.length === MAX_GROUP_BROADCAST_MENTIONS && tagAllResult.text.includes('15 more') && repeatedTagResult.includes('BROADCAST COOLDOWN'));
+  const announceResult = await commands.get('announce').run(massMentionCtx);
+  check('Ordinary group announcements do not notify every member', typeof announceResult === 'string');
+  groupBroadcastTimes.delete(groupCtx.chatId);
   const adminOnlyGroupCommands = [...commands.values()].filter((command) => command.category === 'Group Management' && command.perm === 'admin');
   const deniedAdminCommands = [];
   for (const command of adminOnlyGroupCommands) {
@@ -5801,10 +5991,13 @@ async function runSelfTest() {
   check('Media profiles apply bounded fragment concurrency', mediaProfileConcurrency.every(Boolean));
   const oldFfmpegState = envTools.ffmpeg;
   envTools.ffmpeg = false;
+  const fastAudioArgs = buildYtDlpArgs('https://youtube.com/watch?v=test', 'audio', '/tmp/test.%(ext)s');
   const noFfmpegVideoArgs = buildYtDlpArgs('https://youtube.com/watch?v=test', 'video', '/tmp/test.%(ext)s');
   envTools.ffmpeg = true;
+  const mp3Args = buildYtDlpArgs('https://youtube.com/watch?v=test', 'mp3', '/tmp/test.%(ext)s');
   const ffmpegVideoArgs = buildYtDlpArgs('https://youtube.com/watch?v=test', 'video', '/tmp/test.%(ext)s');
   envTools.ffmpeg = oldFfmpegState;
+  check('Music downloads avoid slow MP3 conversion; explicit MP3 keeps conversion', fastAudioArgs.includes('bestaudio[ext=m4a]/bestaudio/best') && !fastAudioArgs.includes('-x') && mp3Args.includes('-x'));
   const noFfmpegFormat = noFfmpegVideoArgs.find((arg) => arg.includes('best[ext=mp4]'));
   check('Video format falls back safely without ffmpeg and merges MP4 with ffmpeg', Boolean(noFfmpegFormat) && ffmpegVideoArgs.includes('--merge-output-format') && ffmpegVideoArgs.includes('mp4'), `fallback=${noFfmpegFormat || 'missing'}, merge=${ffmpegVideoArgs.includes('--merge-output-format')}`);
   check('Downloader failures explain unsupported video formats', explainYtDlpError({ stderr: 'Requested format is not available' }, 'video').includes('compatible MP4'));
@@ -5814,7 +6007,9 @@ async function runSelfTest() {
   settings.media.authorizedDownload = true;
   envTools.ytdlp = true;
   const quickSendHelp = formatMediaResults('Song Name', [], 'music');
-  check('Music results show the one-step send command', quickSendHelp.includes('.music <query> --i-own-it'));
+  check('Music results show simple one-step authorized download commands', quickSendHelp.includes('.music <song> --i-own-it') && quickSendHelp.includes('.download audio <song> --i-own-it'));
+  const themedMediaResults = formatMediaResults('Test Song', [{ index: 1, title: 'Test Song', author: 'Test Channel', duration: '3:00', views: 100, url: 'https://youtube.com/watch?v=test' }], 'music');
+  check('Music search replies use the compact NIAZI NEBULA card', themedMediaResults.includes('NIAZI NEBULA') && themedMediaResults.includes('Test Channel') && themedMediaResults.includes('.download audio'));
   settings.media.authorizedDownload = priorMediaAuthorization;
   envTools.ytdlp = priorYtdlpAvailability;
   const priorYtSearch = ytSearchMod;
