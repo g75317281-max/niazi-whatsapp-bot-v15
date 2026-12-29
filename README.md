@@ -5,7 +5,7 @@ Single-file Node.js WhatsApp automation bot powered by **Baileys v7**, with phon
 ## Highlights
 - **Phone number pairing only:** The first startup asks for a full international number and requests a real code from Baileys. Existing registered sessions reconnect automatically. No QR login or QR generation is included.
 - **Local dashboard:** `http://127.0.0.1:8787` opens without a password. The HTTP server always binds to `127.0.0.1`; do not forward or proxy this port to untrusted networks.
-- **NIAZI NEBULA theme:** Midnight navy panels, cyan/blue/purple accents, responsive layouts, reduced-motion support, and live status highlights. Groups and profile-picture controls are available in the dashboard.
+- **NIAZI NEBULA theme:** Midnight navy dashboard panels, cyan/blue/purple accents, responsive layouts, reduced-motion support, live status highlights, and matching NEBULA-branded group welcome/goodbye cards. Built-in welcome templates upgrade automatically; custom templates remain unchanged.
 - **Clean WhatsApp replies:** Commands use a compact NIAZI-branded message frame, with readable labels instead of oversized repeated borders.
 - **Group tools:** Use `.grouphelp` for paginated group-command descriptions. Admin tools require the sender to be a group admin and the bot to have the required WhatsApp admin role.
 - **Fast media flow:** `.music <query>` / `.video <query>` searches; repeated searches reuse a short-lived in-memory cache and WhatsApp shows a composing indicator while it works. Owner controls Fast / Balanced / Data Saver using `.mediaspeed <profile>` or dashboard Settings. Downloads request up to four concurrent fragments in Fast mode where supported. `.music <query> --i-own-it` or `.video <query> --i-own-it` sends the first result in one command only when authorized downloads are enabled and the content is yours or licensed. `.pick <number> ... --i-own-it` is optional if selecting another result. Speed still depends on the network and source.
@@ -31,7 +31,20 @@ On first run, enter the WhatsApp number with country code using digits only (exa
 
 To explicitly start pairing again, run `npm run pair`. To run only the local dashboard, use `npm run dashboard`; enter a number in its Pairing Code section to connect WhatsApp.
 
-For group command help, any member can send `.help` or `.grouphelp`; `.grouphelp 2` opens the next page. Examples include `.group`, `.groupstats`, `.mywarns`, `.rules`, `.welcome on`, `.antilink off`, `.tagall`, and `.poll Question | Option 1 | Option 2`. Group chat commands remain usable when the bot is in private mode. The `.welcome`, `.goodbye`, `.antilink`, `.antispam`, `.antiflood`, `.antibadword`, and `.deletionnotice` commands accept `on` or `off`; invalid options show usage instead of changing the setting. `.deletionnotice on` announces a revoke event but intentionally never archives the deleted text or media. Kick, mute, promote, settings, and other moderation actions require a group admin; the bot must also be an admin for WhatsApp-side changes.
+For group command help, any member can send `.help` or `.grouphelp`; `.grouphelp 2` opens the next page. Useful commands include `.group`, `.groupstats`, `.mywarns`, `.rules`, `.poll Question | Option 1 | Option 2`, and `.tagall <message>` (admin-only). Group chat commands remain usable when the bot is in private mode. Group admins can use `.welcome on` / `.welcome off`, `.setwelcome <message>`, `.welcometest`, `.goodbye on` / `.goodbye off`, and `.setgoodbye <message>`; templates support `{user}`, `{group}`, and `{count}`. Run `.welcome` with no arguments to see its current state, or `.group` to review all group settings. `.welcometest` sends a preview through the same welcome message handler without waiting for someone to join. The bot must be connected and allowed to send messages in the group. If a real welcome does not arrive, check `.group`, run `.welcome on` as an admin, test with `.welcometest`, check `.health` and `.logs`, then have an admin add a test member while the bot is online. `.welcome on` only affects future joins. Anti-moderation toggles and `.deletionnotice` accept `on` or `off`; `.deletionnotice on` announces a revoke event but intentionally never archives deleted text or media. Kick, mute, promote, settings, and other moderation actions require a group admin; the bot must also be an admin for WhatsApp-side changes.
+
+### Update an existing Termux install
+
+Stop the running bot with `Ctrl+C` first. In the already-cloned project folder, update and verify it without deleting your WhatsApp session or settings:
+```bash
+cd ~/niazi-whatsapp-bot-v15
+git pull --ff-only origin main
+npm install --no-audit --no-fund
+npm run check
+npm test
+npm start
+```
+If Git reports local changes, do not reset or delete the folder; inspect them before continuing. On a fresh Termux install, use the setup commands above instead of cloning over an existing directory.
 
 To find a track/video, use `.music <song name>` or `.video <video name>`. These commands search and show source links by default. To send a file you own or have permission to download, enable Authorized Media Download in dashboard Settings, install `yt-dlp` and run `.music <song name> --i-own-it` or `.video <video name> --i-own-it`; `.pick` is only needed to select another result. Check `.dlstatus` if it does not send. For Termux, install `pkg install ffmpeg python` then `python -m pip install -U yt-dlp`. Some sources lack an MP4 format; errors will say when to update the tools or choose another result. The bot enforces the configured file-size limit and never enables unauthorized downloads.
 

@@ -105,8 +105,10 @@ function writeJsonAtomic(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
-const DEFAULT_WELCOME_TEMPLATE = '╭─ ✦ *NIAZI • WELCOME* ─╮\n│ Assalam-o-Alaikum {user}\n│ Group: {group}\n│ Members: {count}\n│ Type .rules to see the group rules.\n╰────────────────────────╯';
-const DEFAULT_GOODBYE_TEMPLATE = '╭─ ✦ *NIAZI • GOODBYE* ─╮\n│ {user} left {group}\n│ Members remaining: {count}\n╰────────────────────────╯';
+const DEFAULT_WELCOME_TEMPLATE = '╭━━━💠 *NIAZI NEBULA • WELCOME* 💠━━━╮\n│ ✨ Assalam-o-Alaikum {user}\n│ 👥 {group} • {count} members\n│ 📜 Rules: .rules\n╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯';
+const DEFAULT_GOODBYE_TEMPLATE = '╭━━━💠 *NIAZI NEBULA • GOODBYE* 💠━━━╮\n│ 👋 {user} left {group}\n│ 👥 Members remaining: {count}\n╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯';
+const PREVIOUS_DEFAULT_WELCOME_TEMPLATE = '╭─ ✦ *NIAZI • WELCOME* ─╮\n│ Assalam-o-Alaikum {user}\n│ Group: {group}\n│ Members: {count}\n│ Type .rules to see the group rules.\n╰────────────────────────╯';
+const PREVIOUS_DEFAULT_GOODBYE_TEMPLATE = '╭─ ✦ *NIAZI • GOODBYE* ─╮\n│ {user} left {group}\n│ Members remaining: {count}\n╰────────────────────────╯';
 const LEGACY_WELCOME_TEMPLATE = '╭━━━✦ *WELCOME* ✦━━━╮\n┃ 👋 Assalam-o-Alaikum {user}\n┃ 🏠 Group: {group}\n┃ 👥 Members: {count}\n┃ 📜 Type .rules for group rules\n╰━━━━━━━━━━━━━━━━━━╯';
 const LEGACY_GOODBYE_TEMPLATE = '╭━━━✦ *GOODBYE* ✦━━━╮\n┃ 👋 {user} left {group}\n┃ 👥 Remaining: {count}\n╰━━━━━━━━━━━━━━━━━━╯';
 const MEDIA_SPEED_PROFILES = Object.freeze({ fast: 4, balanced: 2, saver: 1 });
@@ -180,11 +182,11 @@ const isFirstSettings = !fs.existsSync(FILES.settings);
 const settings = mergeDeep(createDefaultSettings(), readJsonSafe(FILES.settings, {}));
 settings.dashboard.host = '127.0.0.1';
 let settingsMigrated = false;
-if (settings.moderation.welcomeTemplate === LEGACY_WELCOME_TEMPLATE) {
+if ([LEGACY_WELCOME_TEMPLATE, PREVIOUS_DEFAULT_WELCOME_TEMPLATE].includes(settings.moderation.welcomeTemplate)) {
   settings.moderation.welcomeTemplate = DEFAULT_WELCOME_TEMPLATE;
   settingsMigrated = true;
 }
-if (settings.moderation.goodbyeTemplate === LEGACY_GOODBYE_TEMPLATE) {
+if ([LEGACY_GOODBYE_TEMPLATE, PREVIOUS_DEFAULT_GOODBYE_TEMPLATE].includes(settings.moderation.goodbyeTemplate)) {
   settings.moderation.goodbyeTemplate = DEFAULT_GOODBYE_TEMPLATE;
   settingsMigrated = true;
 }
@@ -253,11 +255,11 @@ const db = mergeDeep(createDefaultDb(), readJsonSafe(FILES.db, {}));
 let groupTemplatesMigrated = false;
 for (const groupConfig of Object.values(db.groups || {})) {
   if (!groupConfig || typeof groupConfig !== 'object') continue;
-  if (groupConfig.welcomeText === LEGACY_WELCOME_TEMPLATE) {
+  if ([LEGACY_WELCOME_TEMPLATE, PREVIOUS_DEFAULT_WELCOME_TEMPLATE].includes(groupConfig.welcomeText)) {
     groupConfig.welcomeText = DEFAULT_WELCOME_TEMPLATE;
     groupTemplatesMigrated = true;
   }
-  if (groupConfig.goodbyeText === LEGACY_GOODBYE_TEMPLATE) {
+  if ([LEGACY_GOODBYE_TEMPLATE, PREVIOUS_DEFAULT_GOODBYE_TEMPLATE].includes(groupConfig.goodbyeText)) {
     groupConfig.goodbyeText = DEFAULT_GOODBYE_TEMPLATE;
     groupTemplatesMigrated = true;
   }
@@ -2073,9 +2075,12 @@ register({ name: 'ginfo', category: 'Group Management', desc: 'Show full group m
     fmt.kv('Description', (m?.desc || 'None').slice(0, 220)),
   ].join('\n'));
 } });
-register({ name: 'welcome', category: 'Group Management', desc: 'Toggle group welcome messages', usage: '.welcome <on|off>', perm: 'admin', run: async (ctx) => {
+register({ name: 'welcome', category: 'Group Management', desc: 'Show or toggle group welcome messages', usage: '.welcome [on|off]', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
   const gc = getGroupConfig(ctx.chatId);
+  if (!ctx.args?.[0]) {
+    return fmt.cyan('WELCOME SETTINGS', `Welcome messages are *${gc.welcome ? 'ON' : 'OFF'}*.\nToggle: \`${settings.prefix}welcome on|off\`\nPreview: \`${settings.prefix}welcometest\``);
+  }
   const enabled = parseToggle(ctx.args[0], gc.welcome);
   if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}welcome on\` or \`${settings.prefix}welcome off\`.`);
   gc.welcome = enabled;
@@ -2088,6 +2093,16 @@ register({ name: 'setwelcome', category: 'Group Management', desc: 'Customize gr
   getGroupConfig(ctx.chatId).welcomeText = ctx.text;
   scheduleSave('db', FILES.db, db);
   return fmt.ok('Welcome Updated', ctx.text);
+} });
+register({ name: 'welcometest', category: 'Group Management', desc: 'Send a welcome preview to verify group messaging', usage: '.welcometest', perm: 'admin', run: async (ctx) => {
+  const err = requireAdmin(ctx); if (err) return err;
+  const gc = getGroupConfig(ctx.chatId);
+  if (!gc.welcome) return fmt.warn('Welcome Is Off', `Enable it with \`${settings.prefix}welcome on\` first.`);
+  if (!ctx.sock || !ctx.senderId) return fmt.err('Preview Failed', 'WhatsApp is not ready. Check `.health` and try again.');
+  const sent = await handleGroupParticipants(ctx.sock, { id: ctx.chatId, action: 'add', participants: [ctx.senderId] });
+  return sent
+    ? fmt.ok('Welcome Preview', 'Preview sent. New members will get this welcome while the bot is connected.')
+    : fmt.err('Preview Failed', 'The bot could not post the welcome. Check `.logs` and the group send-message permissions.');
 } });
 register({ name: 'goodbye', category: 'Group Management', desc: 'Toggle group goodbye messages', usage: '.goodbye <on|off>', perm: 'admin', run: async (ctx) => {
   const err = requireAdmin(ctx); if (err) return err;
@@ -4250,24 +4265,33 @@ async function handleIncomingMessage(sock, msg) {
 }
 
 async function handleGroupParticipants(sock, event) {
+  if (!event || typeof event !== 'object') return 0;
   const { id, participants, action } = event;
-  if (!id || !Array.isArray(participants)) return;
+  if (!id || !Array.isArray(participants) || !['add', 'remove'].includes(action)) return;
   const gc = getGroupConfig(id);
-  if ((action === 'add' && !gc.welcome) || (action === 'remove' && !gc.goodbye)) return;
+  const isWelcome = action === 'add';
+  if ((isWelcome && !gc.welcome) || (!isWelcome && !gc.goodbye)) return;
+  const participantIds = participants
+    .filter((participant) => typeof participant === 'string' && /^[^@\s]+@[^@\s]+$/.test(participant))
+    .map((participant) => baileys.jidNormalizedUser(participant))
+    .filter(Boolean);
+  if (!participantIds.length) return;
   try {
     const meta = await sock.groupMetadata(id);
-    for (const p of participants) {
-      const tpl = action === 'add' ? gc.welcomeText : gc.goodbyeText;
+    for (const participantId of participantIds) {
+      const tpl = isWelcome ? gc.welcomeText : gc.goodbyeText;
       const text = String(tpl)
-        .replace(/\{user\}/g, `@${p.split('@')[0]}`)
+        .replace(/\{user\}/g, `@${participantId.split('@')[0]}`)
         .replace(/\{group\}/g, meta.subject || 'Group')
         .replace(/\{count\}/g, String(meta.participants?.length || '?'));
-      await sock.sendMessage(id, { text, mentions: [p] });
+      await sock.sendMessage(id, { text, mentions: [participantId] });
       db.stats.messagesOut++;
     }
     scheduleSave('db', FILES.db, db);
+    return participantIds.length;
   } catch (err) {
     recordError('GROUP_EVENT', err);
+    return 0;
   }
 }
 
@@ -5680,12 +5704,12 @@ async function runSelfTest() {
 
   check('Command count >= 800', commands.size >= 800, `Registered: ${commands.size} unique primary commands`);
   const defaultSettings = createDefaultSettings();
-  check('Default group welcome theme is NIAZI branded', defaultSettings.moderation.welcomeTemplate.includes('NIAZI • WELCOME') && defaultSettings.moderation.welcomeTemplate.includes('╰─'));
+  check('Default group welcome theme uses NIAZI NEBULA branding', defaultSettings.moderation.welcomeTemplate.includes('NIAZI NEBULA • WELCOME') && defaultSettings.moderation.goodbyeTemplate.includes('NIAZI NEBULA • GOODBYE'));
   check('Default music result count is compact', defaultSettings.media.searchLimit === 4);
   check('Every registered command has a handler', [...commands.values()].every((command) => typeof command.run === 'function'));
   check('Zero duplicate commands', commands.size === [...categories.values()].flat().length, `Categories sum: ${[...categories.values()].flat().length}`);
   check('VV1–VV100 all registered', Array.from({ length: 100 }, (_, i) => commands.has(`vv${i + 1}`)).every(Boolean));
-  check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','mediaspeed','sticker','toimg','weather','translate','ai','group','groupstats','mywarns','deletionnotice','welcome','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
+  check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','mediaspeed','sticker','toimg','weather','translate','ai','group','groupstats','mywarns','deletionnotice','welcome','welcometest','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
   check('Group commands stay available in private mode', canRunCommandInMode('private', false, true) && !canRunCommandInMode('private', false, false));
   check('Group moderation requires admin access', commands.get('kick').perm === 'admin' && commands.get('deletionnotice').perm === 'admin');
 
@@ -5700,7 +5724,7 @@ async function runSelfTest() {
     ['bmi', '70 175'], ['zakat', '1000000'], ['uuid', ''], ['dice', ''],
     ['cricket', ''], ['iqbal', ''], ['valemail', 'user@example.com'], ['valpkphone', '03001234567'],
     ['palcyberpunk', ''], ['table7', ''], ['hellojs', ''], ['timekarachi', ''], ['phhello', ''],
-    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''], ['mediaspeed', ''],
+    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''], ['mediaspeed', ''], ['welcometest', ''],
     ['fixcheck', ''], ['repaircheck', ''], ['diagnose', ''], ['help', 'play'], ['help', 'all'],
   ];
   for (const [cmdName, argStr] of sampleTests) {
@@ -5728,6 +5752,34 @@ async function runSelfTest() {
   check('Deletion notice defaults off', deletionGroup.deletionNotice === false);
   const toggleNotice = await commands.get('deletionnotice').run({ ...groupCtx, isAdmin: true, args: ['on'], text: 'on' });
   check('Group admin can enable deletion notice', toggleNotice.includes('ON') && deletionGroup.deletionNotice);
+  const welcomeGroup = getGroupConfig(groupCtx.chatId);
+  await loadWaDeps();
+  welcomeGroup.welcome = true;
+  welcomeGroup.goodbye = true;
+  welcomeGroup.welcomeText = 'Welcome {user} to {group}; members: {count}';
+  welcomeGroup.goodbyeText = 'Goodbye {user} from {group}; members: {count}';
+  const participantNotices = [];
+  const mockGroupSocket = {
+    groupMetadata: async () => ({ subject: 'NIAZI Test Group', participants: [{ id: 'one@s.whatsapp.net' }, { id: 'two@s.whatsapp.net' }] }),
+    sendMessage: async (chatId, payload) => participantNotices.push({ chatId, ...payload }),
+  };
+  const welcomeStatus = await commands.get('welcome').run({ ...groupCtx, isAdmin: true, args: [] });
+  check('Welcome command reports current setting without changing it', welcomeStatus.includes('ON') && welcomeGroup.welcome);
+  await handleGroupParticipants(mockGroupSocket, { id: groupCtx.chatId, action: 'add', participants: ['923001234567@s.whatsapp.net'] });
+  check('Welcome event sends configured template with member mention', participantNotices.length === 1 && participantNotices[0].text.includes('Welcome @923001234567 to NIAZI Test Group; members: 2') && participantNotices[0].mentions[0] === '923001234567@s.whatsapp.net');
+  const welcomePreview = await commands.get('welcometest').run({ ...groupCtx, sock: mockGroupSocket, senderId: '923001234567@s.whatsapp.net' });
+  check('Admin welcome test sends a preview through the welcome handler', welcomePreview.includes('Preview sent') && participantNotices.length === 2);
+  await handleGroupParticipants(mockGroupSocket, { id: groupCtx.chatId, action: 'promote', participants: ['923001234567@s.whatsapp.net'] });
+  check('Non-join/leave events do not send false goodbye notices', participantNotices.length === 2);
+  await handleGroupParticipants(mockGroupSocket, { id: groupCtx.chatId, action: 'add', participants: [] });
+  await handleGroupParticipants(mockGroupSocket, { id: groupCtx.chatId, action: 'add', participants: [null, 'invalid-participant', 'user@@s.whatsapp.net'] });
+  await handleGroupParticipants(mockGroupSocket, null);
+  check('Malformed participant events are ignored', participantNotices.length === 2);
+  welcomeGroup.welcome = false;
+  await handleGroupParticipants(mockGroupSocket, { id: groupCtx.chatId, action: 'add', participants: ['923001234567@s.whatsapp.net'] });
+  check('Disabled welcome setting suppresses join notice', participantNotices.length === 2);
+  await handleGroupParticipants(mockGroupSocket, { id: groupCtx.chatId, action: 'remove', participants: ['923001234567@s.whatsapp.net'] });
+  check('Enabled goodbye event sends goodbye template', participantNotices.length === 3 && participantNotices[2].text.includes('Goodbye @923001234567 from NIAZI Test Group; members: 2'));
   const adminOnlyGroupCommands = [...commands.values()].filter((command) => command.category === 'Group Management' && command.perm === 'admin');
   const deniedAdminCommands = [];
   for (const command of adminOnlyGroupCommands) {
