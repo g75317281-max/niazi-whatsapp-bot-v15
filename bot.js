@@ -109,6 +109,7 @@ const DEFAULT_WELCOME_TEMPLATE = '╭─ ✦ *NIAZI • WELCOME* ─╮\n│ Ass
 const DEFAULT_GOODBYE_TEMPLATE = '╭─ ✦ *NIAZI • GOODBYE* ─╮\n│ {user} left {group}\n│ Members remaining: {count}\n╰────────────────────────╯';
 const LEGACY_WELCOME_TEMPLATE = '╭━━━✦ *WELCOME* ✦━━━╮\n┃ 👋 Assalam-o-Alaikum {user}\n┃ 🏠 Group: {group}\n┃ 👥 Members: {count}\n┃ 📜 Type .rules for group rules\n╰━━━━━━━━━━━━━━━━━━╯';
 const LEGACY_GOODBYE_TEMPLATE = '╭━━━✦ *GOODBYE* ✦━━━╮\n┃ 👋 {user} left {group}\n┃ 👥 Remaining: {count}\n╰━━━━━━━━━━━━━━━━━━╯';
+const MEDIA_SPEED_PROFILES = Object.freeze({ fast: 4, balanced: 2, saver: 1 });
 
 function createDefaultSettings() {
   return {
@@ -141,6 +142,7 @@ function createDefaultSettings() {
       maxVideoMB: 50,
       defaultAudioBitrate: '128K',
       searchLimit: 4,
+      speedProfile: 'fast',
     },
     moderation: {
       defaultWelcome: true,
@@ -188,6 +190,10 @@ if (settings.moderation.goodbyeTemplate === LEGACY_GOODBYE_TEMPLATE) {
 }
 if (settings.media.searchLimit === 6) {
   settings.media.searchLimit = 4;
+  settingsMigrated = true;
+}
+if (!Object.hasOwn(MEDIA_SPEED_PROFILES, settings.media.speedProfile)) {
+  settings.media.speedProfile = 'fast';
   settingsMigrated = true;
 }
 if (process.env.DASHBOARD_PORT && Number.isFinite(Number(process.env.DASHBOARD_PORT))) {
@@ -977,7 +983,9 @@ function formatMediaResults(query, items, kind = 'music') {
   )).join('\n\n');
   const note = settings.media.authorizedDownload && envTools.ytdlp
     ? `Quick send: \`.${kind === 'video' ? 'video' : 'music'} <query> --i-own-it\` sends the first result you have permission to use. To choose another result: \`.pick <num> ${kind === 'video' ? 'video' : 'audio'} --i-own-it\`.`
-    : `Direct download is ${!settings.media.authorizedDownload ? 'disabled until authorized in settings' : 'unavailable (install yt-dlp)'}. Official links shown above.`;
+    : !settings.media.authorizedDownload
+      ? 'Download is OFF. Enable Authorized Media Download in the local dashboard, only for media you own or may download. Official links shown.'
+      : 'yt-dlp is missing. Termux: pkg install python ffmpeg && python -m pip install -U yt-dlp. Official links shown.';
   return fmt.cyan(`${icon} ${kind.toUpperCase()} RESULTS`, `Query: *${query}*\n\n${rows}\n\n${fmt.hr()}\nℹ️ ${note}`);
 }
 
@@ -985,21 +993,48 @@ function hasMediaRightsConfirmation(ctx) {
   return Array.isArray(ctx.args) && ctx.args.includes('--i-own-it');
 }
 
+function getMediaConcurrency(profile = settings.media.speedProfile) {
+  return MEDIA_SPEED_PROFILES[profile] || MEDIA_SPEED_PROFILES.fast;
+}
+
 function getMediaSearchQuery(args) {
   return (args || []).filter((arg) => arg !== '--i-own-it').join(' ').trim();
 }
 
 function buildYtDlpArgs(videoUrl, kind, outputTemplate) {
-  const common = ['--no-playlist', '--concurrent-fragments', '4', '-o', outputTemplate];
+  const profile = Object.hasOwn(MEDIA_SPEED_PROFILES, settings.media.speedProfile) ? settings.media.speedProfile : 'fast';
+  const common = ['--no-playlist', '--concurrent-fragments', String(getMediaConcurrency(profile)), '-o', outputTemplate];
   if (kind === 'video') {
     const maxMB = settings.media.maxVideoMB || 50;
-    return ['-f', `best[ext=mp4][filesize<${maxMB}M]/best[ext=mp4]/worst`, ...common, videoUrl];
+    if (envTools.ffmpeg) {
+      return ['-f', `bestvideo[ext=mp4][filesize<${maxMB}M]+bestaudio[ext=m4a]/best[ext=mp4]`, '--merge-output-format', 'mp4', ...common, videoUrl];
+    }
+    return ['-f', `best[ext=mp4][filesize<${maxMB}M]/best[ext=mp4]`, ...common, videoUrl];
   }
   const audioArgs = ['-f', 'bestaudio/best'];
   if (envTools.ffmpeg) {
     audioArgs.push('-x', '--audio-format', 'mp3', '--audio-quality', settings.media.defaultAudioBitrate || '128K');
   }
   return [...audioArgs, ...common, videoUrl];
+}
+
+function explainYtDlpError(err, kind) {
+  const details = String(err?.stderr || err?.message || '').replace(/\s+/g, ' ').trim();
+  if (err?.code === 'ETIMEDOUT' || /timed?\s*out|network is unreachable|connection reset/i.test(details)) {
+    return 'Download timed out or the connection dropped. Check internet and try again.';
+  }
+  if (/requested format is not available|no video formats found|format is not available/i.test(details)) {
+    return kind === 'video'
+      ? 'This video has no compatible MP4 format. Install/upgrade ffmpeg and yt-dlp, or try another video.'
+      : 'This result has no compatible audio format. Try another result or update yt-dlp.';
+  }
+  if (/ffmpeg.*(not found|not installed)|postprocessing.*ffmpeg/i.test(details)) {
+    return 'Video/audio merging needs ffmpeg. Termux: `pkg install ffmpeg`; then try again.';
+  }
+  if (/\b(403|private video|members-only|sign in to confirm|unavailable)\b/i.test(details)) {
+    return 'The source is private, restricted, or unavailable to the downloader. Try another public result.';
+  }
+  return `Downloader failed${details ? `: ${details.slice(0, 260)}` : ` (${err?.code || 'unknown error'})`}. Check \`.dlstatus\` and update yt-dlp.`;
 }
 
 async function downloadAuthorizedMedia(videoUrl, kind = 'audio') {
@@ -1025,16 +1060,33 @@ async function downloadAuthorizedMedia(videoUrl, kind = 'audio') {
   const maxMB = kind === 'video' ? (settings.media.maxVideoMB || 50) : (settings.media.maxAudioMB || 20);
   const outTpl = path.join(DIRS.downloads, `niazi-${safeId}.%(ext)s`);
   const args = buildYtDlpArgs(videoUrl, kind, outTpl);
-  await execFileAsync('yt-dlp', args, { timeout: 120000 });
-  const match = fs.readdirSync(DIRS.downloads).find((f) => f.startsWith(`niazi-${safeId}.`));
-  if (!match) return { ok: false, reason: 'Downloaded file was not found.' };
-  const fullPath = path.join(DIRS.downloads, match);
-  const stat = fs.statSync(fullPath);
-  if (stat.size > maxMB * 1024 * 1024) {
-    fs.unlinkSync(fullPath);
-    return { ok: false, reason: `File size ${fmt.bytes(stat.size)} exceeds limit (${maxMB} MB).` };
+  let downloadedPath = '';
+  try {
+    await execFileAsync('yt-dlp', args, { timeout: 180000, maxBuffer: 1024 * 1024 });
+    const match = fs.readdirSync(DIRS.downloads).find((f) => f.startsWith(`niazi-${safeId}.`) && !f.endsWith('.part'));
+    if (!match) return { ok: false, reason: 'yt-dlp finished but produced no playable file. Check the source format and `.dlstatus`.' };
+    downloadedPath = path.join(DIRS.downloads, match);
+    const stat = fs.statSync(downloadedPath);
+    if (!stat.isFile() || stat.size === 0) {
+      try { fs.rmSync(downloadedPath, { force: true }); } catch (err) { recordError('MEDIA_INVALID_FILE_CLEANUP', err); }
+      downloadedPath = '';
+      return { ok: false, reason: 'Downloader produced an empty or invalid file. Try another result.' };
+    }
+    if (stat.size > maxMB * 1024 * 1024) {
+      fs.unlinkSync(downloadedPath);
+      downloadedPath = '';
+      return { ok: false, reason: `File size ${fmt.bytes(stat.size)} exceeds the ${maxMB} MB WhatsApp limit. Try a shorter/lower-resolution result.` };
+    }
+    return { ok: true, path: downloadedPath, size: stat.size, ext: path.extname(match).slice(1) };
+  } catch (err) {
+    recordError('MEDIA_DOWNLOAD', err);
+    return { ok: false, reason: explainYtDlpError(err, kind) };
+  } finally {
+    for (const entry of fs.readdirSync(DIRS.downloads).filter((file) => file.startsWith(`niazi-${safeId}.`) && (!downloadedPath || path.join(DIRS.downloads, file) !== downloadedPath))) {
+      try { fs.rmSync(path.join(DIRS.downloads, entry), { force: true }); }
+      catch (err) { recordError('MEDIA_PARTIAL_CLEANUP', err); }
+    }
   }
-  return { ok: true, path: fullPath, size: stat.size, ext: path.extname(match).slice(1) };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1078,6 +1130,10 @@ function resolveCommand(rawName) {
   if (commands.has(n)) return commands.get(n);
   if (aliases.has(n)) return commands.get(aliases.get(n));
   return null;
+}
+
+function canRunCommandInMode(mode, isOwner, isGroup) {
+  return mode !== 'private' || isOwner || isGroup;
 }
 
 function getCommandCatalog(filterCategory = '', search = '') {
@@ -1695,11 +1751,25 @@ register({ name: 'ytinfo', category: 'Music & Video', desc: 'Fetch metadata for 
   ].join('\n'));
 } });
 
+register({ name: 'mediaspeed', category: 'Music & Video', desc: 'Show or change media download speed profile (owner)', usage: '.mediaspeed [fast|balanced|saver]', perm: 'owner', run: async (ctx) => {
+  const requested = (ctx.args?.[0] || '').toLowerCase();
+  if (!requested) {
+    const active = Object.hasOwn(MEDIA_SPEED_PROFILES, settings.media.speedProfile) ? settings.media.speedProfile : 'fast';
+    return fmt.cyan('MEDIA SPEED', `Profile: *${active.toUpperCase()}*\nParallel fragments: *${MEDIA_SPEED_PROFILES[active]}*\nChange: \`${settings.prefix}mediaspeed fast|balanced|saver\``);
+  }
+  if (!Object.hasOwn(MEDIA_SPEED_PROFILES, requested)) {
+    return fmt.warn('Usage', `Choose \`fast\`, \`balanced\`, or \`saver\`: \`${settings.prefix}mediaspeed fast\`.`);
+  }
+  settings.media.speedProfile = requested;
+  scheduleSave('settings', FILES.settings, settings);
+  return fmt.ok('MEDIA SPEED UPDATED', `${requested.toUpperCase()} profile active (${MEDIA_SPEED_PROFILES[requested]} parallel fragments where supported).`);
+} });
 register({ name: 'dlstatus', category: 'Music & Video', desc: 'Check media downloader & ffmpeg status', run: async () => fmt.cyan('Media Engine Status', [
   fmt.kv('YouTube Search (yt-search)', 'Active (pure JS)'),
   fmt.kv('yt-dlp Binary', envTools.ytdlp ? 'Installed' : 'Missing (pkg install python && pip install yt-dlp)'),
   fmt.kv('ffmpeg Binary', envTools.ffmpeg ? 'Installed' : 'Missing (pkg install ffmpeg)'),
   fmt.kv('Authorized Download', settings.media.authorizedDownload ? 'Enabled' : 'Disabled (safe link mode)'),
+  fmt.kv('Speed Profile', `${settings.media.speedProfile.toUpperCase()} (${MEDIA_SPEED_PROFILES[settings.media.speedProfile]} fragments)`),
   fmt.kv('Max Audio / Video', `${settings.media.maxAudioMB} MB / ${settings.media.maxVideoMB} MB`),
 ].join('\n')) });
 
@@ -1909,6 +1979,7 @@ function getGroupConfig(groupId) {
       antiFlood: true,
       antiBadWord: false,
       antiViewOnce: false,
+      deletionNotice: false,
       maxWarnings: settings.moderation.maxWarnings,
     };
   }
@@ -1965,6 +2036,15 @@ register({ name: 'mywarns', category: 'Group Management', desc: 'Check your own 
   const count = db.warns[ctx.chatId]?.[ctx.senderId] || 0;
   const limit = getGroupConfig(ctx.chatId).maxWarnings || settings.moderation.maxWarnings;
   return fmt.cyan('YOUR GROUP WARNINGS', `Warnings: *${count}/${limit}*\n${count ? 'Please follow the group rules to avoid further action.' : 'No active warnings.'}`);
+} });
+register({ name: 'deletionnotice', category: 'Group Management', desc: 'Show a notice when a group message is deleted; deleted content is never stored', usage: '.deletionnotice <on|off>', perm: 'admin', run: async (ctx) => {
+  const err = requireAdmin(ctx); if (err) return err;
+  const gc = getGroupConfig(ctx.chatId);
+  const enabled = parseToggle(ctx.args?.[0], gc.deletionNotice);
+  if (enabled === null) return fmt.warn('Usage', `Use \`${settings.prefix}deletionnotice on\` or \`${settings.prefix}deletionnotice off\`.`);
+  gc.deletionNotice = enabled;
+  scheduleSave('db', FILES.db, db);
+  return fmt.ok('DELETION NOTICE', `Notice is now *${enabled ? 'ON' : 'OFF'}*. Deleted message content is not retained.`);
 } });
 register({ name: 'grouphelp', category: 'Group Management', desc: 'List group commands with permissions and pages', usage: '.grouphelp [page]', perm: 'any', run: async (ctx) => {
   const groupCommands = [...commands.values()].filter((command) => command.category === 'Group Management');
@@ -3942,7 +4022,8 @@ async function sendFormattedReply(sock, chatId, quotedMsg, output) {
       const mf = output.mediaFile;
       try {
         if (mf.kind === 'video') {
-          await sock.sendMessage(chatId, { video: { url: mf.path }, caption: mf.caption || '', mimetype: 'video/mp4' }, { quoted: quotedMsg });
+          const videoMime = path.extname(mf.path).toLowerCase() === '.webm' ? 'video/webm' : 'video/mp4';
+          await sock.sendMessage(chatId, { video: { url: mf.path }, caption: mf.caption || '', mimetype: videoMime }, { quoted: quotedMsg });
         } else {
           const ext = path.extname(mf.path).toLowerCase();
           const audioMime = ({ '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.opus': 'audio/ogg; codecs=opus', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.webm': 'audio/webm' })[ext] || 'audio/mpeg';
@@ -4062,7 +4143,7 @@ async function handleIncomingMessage(sock, msg) {
   // Command handling
   const prefix = settings.prefix || '.';
   if (body.startsWith(prefix)) {
-    if (settings.mode === 'private' && !isOwner) return;
+    if (!canRunCommandInMode(settings.mode, isOwner, isGroup)) return;
     const raw = body.slice(prefix.length).trim();
     if (!raw) return;
     const parts = raw.split(/\s+/);
@@ -4190,6 +4271,31 @@ async function handleGroupParticipants(sock, event) {
   }
 }
 
+const seenDeletionNotices = new Set();
+function formatDeletionNotice(senderId = '') {
+  return senderId
+    ? fmt.warn('MESSAGE DELETED', `@${senderId.split('@')[0]} deleted a message. The deleted content is not saved.`)
+    : fmt.warn('MESSAGE DELETED', 'A group message was deleted. The deleted content is not saved.');
+}
+
+async function handleMessageUpdates(sock, updates) {
+  for (const event of updates || []) {
+    if (event?.update?.messageStubType !== baileys.WAMessageStubType.REVOKE) continue;
+    const key = event.key;
+    const chatId = key?.remoteJid;
+    if (!chatId || !baileys.isJidGroup(chatId) || !db.groups[chatId]?.deletionNotice) continue;
+    const noticeId = `${chatId}:${key.id || ''}`;
+    if (seenDeletionNotices.has(noticeId)) continue;
+    seenDeletionNotices.add(noticeId);
+    if (seenDeletionNotices.size > 500) seenDeletionNotices.delete(seenDeletionNotices.values().next().value);
+    const senderId = key.participant ? baileys.jidNormalizedUser(key.participant) : '';
+    const text = formatDeletionNotice(senderId);
+    await sock.sendMessage(chatId, { text, mentions: senderId ? [senderId] : [] });
+    db.stats.messagesOut++;
+    scheduleSave('db', FILES.db, db);
+  }
+}
+
 async function startWhatsApp({ requestPairingPhone = '' } = {}) {
   if (waState.starting) return;
   waState.starting = true;
@@ -4288,6 +4394,11 @@ async function startWhatsApp({ requestPairingPhone = '' } = {}) {
       for (const m of messages || []) {
         await handleIncomingMessage(sock, m).catch((e) => recordError('MSG_UPSERT', e));
       }
+    });
+
+    sock.ev.on('messages.update', async (updates) => {
+      if (waState.sock !== sock || waState.manualStop) return;
+      await handleMessageUpdates(sock, updates).catch((err) => recordError('MESSAGE_UPDATE', err));
     });
 
     sock.ev.on('group-participants.update', async (ev) => {
@@ -4465,6 +4576,7 @@ function getDashboardHtml() {
     --muted: #8ea4c8;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
   body {
     font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
     background: radial-gradient(circle at 15% 10%, rgba(41,121,255,0.14), transparent 40%),
@@ -4504,6 +4616,7 @@ function getDashboardHtml() {
     transition: border-color .15s;
   }
   input:focus, select:focus, textarea:focus { border-color: var(--cyan); box-shadow: 0 0 0 2px rgba(0,229,255,0.15); }
+  :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
   .btn {
     border: none; border-radius: 10px; padding: 10px 16px; font-size: 13px; font-weight: 600;
     cursor: pointer; transition: transform .1s, opacity .15s;
@@ -4573,6 +4686,7 @@ function getDashboardHtml() {
   pre.out { background: var(--bg); border: 1px solid rgba(142,164,200,0.2); border-radius: 10px; padding: 12px; font-size: 12px; white-space: pre-wrap; max-height: 260px; overflow-y: auto; color: #c8f7ff; margin-top: 10px; }
   .media-item { display: flex; gap: 12px; padding: 12px; border: 1px solid rgba(142,164,200,0.16); border-radius: 12px; margin-bottom: 10px; background: var(--bg); align-items: center; }
   .media-item img { width: 108px; height: 64px; object-fit: cover; border-radius: 8px; }
+  .settings-hint { color: var(--muted); font-size: 11px; line-height: 1.55; margin-top: 6px; }
   .dp-preview { width: 112px; height: 112px; border-radius: 50%; object-fit: cover; border: 2px solid var(--cyan); background: var(--bg); }
   #toast { position: fixed; bottom: 20px; right: 20px; padding: 12px 18px; border-radius: 12px; background: var(--bg-elev); border: 1px solid var(--cyan); font-size: 13px; box-shadow: 0 12px 30px rgba(0,0,0,0.5); z-index: 999; }
   @media (max-width: 820px) {
@@ -4630,6 +4744,9 @@ function getDashboardHtml() {
   .pill, .media-item, .table-wrap { border-color: rgba(94,128,177,.24); }
   .media-item { background: linear-gradient(120deg, rgba(12,21,41,.95), rgba(17,24,48,.9)); }
   .media-item:hover { border-color: rgba(49,214,255,.32); }
+  .settings-hint code { color: #b7f4ff; background: rgba(0,229,255,.08); border-radius: 5px; padding: 1px 4px; }
+  .media-item { transition: border-color .18s ease, transform .18s ease, box-shadow .18s ease; }
+  .media-item:hover { transform: translateY(-1px); box-shadow: 0 8px 24px rgba(0,0,0,.2); }
   .dot.connected { animation: nebula-pulse 2.4s ease-in-out infinite; }
   @keyframes nebula-pulse {
     0%, 100% { box-shadow: 0 0 5px var(--green); }
@@ -4905,7 +5022,10 @@ function getDashboardHtml() {
             <input id="setTz" placeholder="Asia/Karachi" />
             <label>Authorized Media Download</label>
             <select id="setMediaAuth"><option value="false">Disabled (Official Links Only)</option><option value="true">Enabled (Authorized Content Only)</option></select>
-            <div style="font-size:11px;color:var(--muted);margin-top:6px">Enable only if you will download content you own or have permission to use. Each WhatsApp download also requires an explicit <code>--i-own-it</code> confirmation.</div>
+            <div class="settings-hint">Enable only if you will download content you own or have permission to use. Each WhatsApp download also requires an explicit <code>--i-own-it</code> confirmation.</div>
+            <label>Media Speed Profile</label>
+            <select id="setMediaSpeed"><option value="fast">Fast (up to 4 fragments)</option><option value="balanced">Balanced (up to 2 fragments)</option><option value="saver">Data Saver (1 fragment)</option></select>
+            <div class="settings-hint">Applies where the source supports parallel fragments. Network and source speed still affect transfers.</div>
           </div>
         </div>
         <button class="btn btn-primary" style="margin-top:16px" onclick="saveSettings()">Save Settings</button>
@@ -5107,7 +5227,7 @@ async function searchMedia(kind) {
   resEl.innerHTML = '<div style="color:var(--muted)">Searching...</div>';
   try {
     const d = await api('/api/media/search?q=' + encodeURIComponent(q) + '&kind=' + kind);
-    document.getElementById('mediaInfo').textContent = 'Authorized download: ' + (d.authorizedDownload ? 'Enabled' : 'Disabled (showing official links)') + ' • yt-dlp: ' + (d.ytdlp ? 'Installed' : 'Missing');
+    document.getElementById('mediaInfo').textContent = 'Download: ' + (d.authorizedDownload ? 'Authorized mode' : 'Official links only') + ' • yt-dlp: ' + (d.ytdlp ? 'Installed' : 'Missing') + ' • Speed: ' + (d.speedProfile || 'fast').toUpperCase();
     resEl.innerHTML = (d.items || []).map((v) =>
       '<div class="media-item">' +
       (v.thumbnail ? '<img src="' + escapeHtml(v.thumbnail) + '" alt="thumb"/>' : '') +
@@ -5167,6 +5287,7 @@ async function loadSettings() {
   document.getElementById('setOwners').value = (s.ownerNumbers || []).join(', ');
   document.getElementById('setTz').value = s.timezone || 'Asia/Karachi';
   document.getElementById('setMediaAuth').value = String(Boolean(s.media?.authorizedDownload));
+  document.getElementById('setMediaSpeed').value = Object.hasOwn({ fast: true, balanced: true, saver: true }, s.media?.speedProfile) ? s.media.speedProfile : 'fast';
   document.getElementById('modWelcome').value = String(Boolean(s.moderation?.defaultWelcome));
   document.getElementById('modGoodbye').value = String(Boolean(s.moderation?.defaultGoodbye));
   document.getElementById('modAntiLink').value = String(Boolean(s.moderation?.defaultAntiLink));
@@ -5187,7 +5308,10 @@ async function saveSettings() {
         mode: document.getElementById('setMode').value,
         ownerNumbers: document.getElementById('setOwners').value.split(',').map((x) => x.replace(/[^\d]/g, '')).filter(Boolean),
         timezone: document.getElementById('setTz').value.trim(),
-        media: { authorizedDownload: document.getElementById('setMediaAuth').value === 'true' },
+        media: {
+          authorizedDownload: document.getElementById('setMediaAuth').value === 'true',
+          speedProfile: document.getElementById('setMediaSpeed').value,
+        },
       }),
     });
     toast('Settings saved');
@@ -5414,6 +5538,7 @@ function createDashboardServer() {
           authorizedDownload: settings.media.authorizedDownload,
           ytdlp: envTools.ytdlp,
           ffmpeg: envTools.ffmpeg,
+          speedProfile: settings.media.speedProfile,
         });
       }
 
@@ -5484,6 +5609,9 @@ function createDashboardServer() {
       }
       if (method === 'POST' && pathname === '/api/settings') {
         const b = await readJsonBody(req);
+        if (b.media?.speedProfile !== undefined && !Object.hasOwn(MEDIA_SPEED_PROFILES, b.media.speedProfile)) {
+          return sendJson(res, 400, { error: 'Media speed profile must be fast, balanced, or saver.' });
+        }
         if (typeof b.botName === 'string' && b.botName.trim()) settings.botName = b.botName.trim().slice(0, 60);
         if (typeof b.ownerName === 'string' && b.ownerName.trim()) settings.ownerName = b.ownerName.trim().slice(0, 40);
         if (typeof b.prefix === 'string' && b.prefix.trim().length >= 1 && b.prefix.trim().length <= 3) settings.prefix = b.prefix.trim();
@@ -5491,6 +5619,7 @@ function createDashboardServer() {
         if (Array.isArray(b.ownerNumbers)) settings.ownerNumbers = b.ownerNumbers.map(fmt.cleanPhone).filter((x) => x.length >= 8);
         if (typeof b.timezone === 'string' && b.timezone.trim()) settings.timezone = b.timezone.trim();
         if (b.media && typeof b.media.authorizedDownload === 'boolean') settings.media.authorizedDownload = b.media.authorizedDownload;
+        if (b.media && Object.hasOwn(MEDIA_SPEED_PROFILES, b.media.speedProfile)) settings.media.speedProfile = b.media.speedProfile;
         if (b.moderation && typeof b.moderation === 'object') {
           if (typeof b.moderation.defaultWelcome === 'boolean') settings.moderation.defaultWelcome = b.moderation.defaultWelcome;
           if (typeof b.moderation.defaultGoodbye === 'boolean') settings.moderation.defaultGoodbye = b.moderation.defaultGoodbye;
@@ -5534,6 +5663,7 @@ function printBanner() {
   console.log(`${C.blue}║${C.reset} Owner: ${C.purple}NIAZI G${C.reset}  •  Edition: ${APP_EDITION}`);
   console.log(`${C.blue}║${C.reset} WA: ${C.yellow}${waState.status}${C.reset}${waState.userPhone ? ` (+${waState.userPhone})` : ''}  •  Commands: ${C.green}${commands.size}${C.reset}`);
   console.log(`${C.blue}║${C.reset} Runtime: Node ${process.version} • ${os.platform()}/${os.arch()} • RAM ${fmt.bytes(process.memoryUsage().rss)}`);
+  console.log(`${C.blue}║${C.reset} Media: ${C.cyan}${settings.media.speedProfile.toUpperCase()} (${getMediaConcurrency()} fragments)${C.reset} • yt-dlp: ${envTools.ytdlp ? `${C.green}ready${C.reset}` : `${C.yellow}missing${C.reset}`}`);
   console.log(`${C.blue}║${C.reset} AI: ${getEffectiveAiKey() ? `${C.green}${settings.ai.model}${C.reset}` : `${C.yellow}Offline fallback${C.reset}`} • Health: ${db.stats.errors ? `${C.yellow}${db.stats.errors} errors${C.reset}` : `${C.green}OK${C.reset}`}`);
   console.log(`${C.blue}║${C.reset} Dashboard: ${C.cyan}${dashUrl}${C.reset} (password-free, loopback only)`);
   console.log(`${C.blue}╚══════════════════════════════════════════════════╝${C.reset}\n`);
@@ -5555,7 +5685,9 @@ async function runSelfTest() {
   check('Every registered command has a handler', [...commands.values()].every((command) => typeof command.run === 'function'));
   check('Zero duplicate commands', commands.size === [...categories.values()].flat().length, `Categories sum: ${[...categories.values()].flat().length}`);
   check('VV1–VV100 all registered', Array.from({ length: 100 }, (_, i) => commands.has(`vv${i + 1}`)).every(Boolean));
-  check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','sticker','toimg','weather','translate','ai','group','groupstats','mywarns','welcome','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
+  check('Core required commands present', ['menu','allmenu','vv','help','owner','ping','alive','info','status','settings','play','song','music','video','audio','mediaspeed','sticker','toimg','weather','translate','ai','group','groupstats','mywarns','deletionnotice','welcome','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
+  check('Group commands stay available in private mode', canRunCommandInMode('private', false, true) && !canRunCommandInMode('private', false, false));
+  check('Group moderation requires admin access', commands.get('kick').perm === 'admin' && commands.get('deletionnotice').perm === 'admin');
 
   const mathRes = safeEvalMath('(25 + 15) * 3 ^ 2');
   check('Safe math parser', mathRes === 360, `Result: ${mathRes}`);
@@ -5568,7 +5700,7 @@ async function runSelfTest() {
     ['bmi', '70 175'], ['zakat', '1000000'], ['uuid', ''], ['dice', ''],
     ['cricket', ''], ['iqbal', ''], ['valemail', 'user@example.com'], ['valpkphone', '03001234567'],
     ['palcyberpunk', ''], ['table7', ''], ['hellojs', ''], ['timekarachi', ''], ['phhello', ''],
-    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''],
+    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''], ['mediaspeed', ''],
     ['fixcheck', ''], ['repaircheck', ''], ['diagnose', ''], ['help', 'play'], ['help', 'all'],
   ];
   for (const [cmdName, argStr] of sampleTests) {
@@ -5592,10 +5724,39 @@ async function runSelfTest() {
   const myWarnings = await commands.get('mywarns').run(groupCtx);
   check('Group stats report members and admins', groupStats.includes('Members') && groupStats.includes('Admins'));
   check('My warnings shows group warning status', myWarnings.includes('Warnings:'));
+  const deletionGroup = getGroupConfig(groupCtx.chatId);
+  check('Deletion notice defaults off', deletionGroup.deletionNotice === false);
+  const toggleNotice = await commands.get('deletionnotice').run({ ...groupCtx, isAdmin: true, args: ['on'], text: 'on' });
+  check('Group admin can enable deletion notice', toggleNotice.includes('ON') && deletionGroup.deletionNotice);
+  const adminOnlyGroupCommands = [...commands.values()].filter((command) => command.category === 'Group Management' && command.perm === 'admin');
+  const deniedAdminCommands = [];
+  for (const command of adminOnlyGroupCommands) {
+    const output = await command.run({ ...groupCtx, isAdmin: false, isOwner: false, isBotAdmin: false, args: [], text: '' });
+    if (typeof output !== 'string' || !output.includes('Only group admins')) deniedAdminCommands.push(command.name);
+  }
+  check('Every group moderation command denies ordinary members', deniedAdminCommands.length === 0, deniedAdminCommands.join(', '));
+  await commands.get('deletionnotice').run({ ...groupCtx, isAdmin: true, args: ['off'], text: 'off' });
   delete db.groups[groupCtx.chatId];
   check('One-step authorized music syntax parses song query', getMediaSearchQuery(['Song', 'Name', '--i-own-it']) === 'Song Name');
-  const mediaArgs = buildYtDlpArgs('https://youtube.com/watch?v=test', 'audio', '/tmp/test.%(ext)s');
-  check('Media downloader enables four concurrent fragments', mediaArgs[mediaArgs.indexOf('--concurrent-fragments') + 1] === '4');
+  const originalSpeedProfile = settings.media.speedProfile;
+  const mediaProfileConcurrency = [];
+  for (const profile of Object.keys(MEDIA_SPEED_PROFILES)) {
+    settings.media.speedProfile = profile;
+    const mediaArgs = buildYtDlpArgs('https://youtube.com/watch?v=test', 'audio', '/tmp/test.%(ext)s');
+    mediaProfileConcurrency.push(mediaArgs[mediaArgs.indexOf('--concurrent-fragments') + 1] === String(MEDIA_SPEED_PROFILES[profile]));
+  }
+  settings.media.speedProfile = originalSpeedProfile;
+  check('Media profiles apply bounded fragment concurrency', mediaProfileConcurrency.every(Boolean));
+  const oldFfmpegState = envTools.ffmpeg;
+  envTools.ffmpeg = false;
+  const noFfmpegVideoArgs = buildYtDlpArgs('https://youtube.com/watch?v=test', 'video', '/tmp/test.%(ext)s');
+  envTools.ffmpeg = true;
+  const ffmpegVideoArgs = buildYtDlpArgs('https://youtube.com/watch?v=test', 'video', '/tmp/test.%(ext)s');
+  envTools.ffmpeg = oldFfmpegState;
+  const noFfmpegFormat = noFfmpegVideoArgs.find((arg) => arg.includes('best[ext=mp4]'));
+  check('Video format falls back safely without ffmpeg and merges MP4 with ffmpeg', Boolean(noFfmpegFormat) && ffmpegVideoArgs.includes('--merge-output-format') && ffmpegVideoArgs.includes('mp4'), `fallback=${noFfmpegFormat || 'missing'}, merge=${ffmpegVideoArgs.includes('--merge-output-format')}`);
+  check('Downloader failures explain unsupported video formats', explainYtDlpError({ stderr: 'Requested format is not available' }, 'video').includes('compatible MP4'));
+  check('Deletion notice never includes deleted content', !formatDeletionNotice('923001234567@s.whatsapp.net').includes('secret original text') && formatDeletionNotice().includes('content is not saved'));
   const priorMediaAuthorization = settings.media.authorizedDownload;
   const priorYtdlpAvailability = envTools.ytdlp;
   settings.media.authorizedDownload = true;
@@ -5678,6 +5839,8 @@ async function runSelfTest() {
   const dashboardHtml = await htmlRes.text();
   check('Dashboard HTML removes password screen', !dashboardHtml.includes('loginPass'));
   check('Nebula theme and reduced motion styles render', dashboardHtml.includes('NIAZI NEBULA') && dashboardHtml.includes('nebula-pulse') && dashboardHtml.includes('prefers-reduced-motion'));
+  check('Dashboard media speed controls render', ['setMediaSpeed', 'Fast (up to 4 fragments)', 'Balanced (up to 2 fragments)', 'Data Saver (1 fragment)'].every((value) => dashboardHtml.includes(value)));
+  check('Dashboard focus and media hints are styled', dashboardHtml.includes(':focus-visible') && dashboardHtml.includes('.settings-hint'));
   check('Groups, music, and profile-picture sections render', ['tab-groups', 'tab-media', 'tab-dp'].every((id) => dashboardHtml.includes(id)));
   const inlineScript = dashboardHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1] || '';
   let dashboardScriptValid = false;
@@ -5686,6 +5849,36 @@ async function runSelfTest() {
   const ovRes = await fetch(`http://127.0.0.1:${port}/api/overview`);
   const ovData = await ovRes.json();
   check('Dashboard /api/overview is unauthenticated', ovRes.status === 200 && ovData.commandCount === commands.size);
+  const savedSpeedProfile = settings.media.speedProfile;
+  const profileRes = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media: { speedProfile: 'balanced' } }),
+  });
+  const profileData = await (await fetch(`http://127.0.0.1:${port}/api/settings`)).json();
+  check('Dashboard saves selected media speed profile', profileRes.status === 200 && profileData.media.speedProfile === 'balanced');
+  const invalidProfileRes = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media: { speedProfile: 'turbo' } }),
+  });
+  check('Dashboard rejects invalid media speed profile', invalidProfileRes.status === 400);
+  const restoreProfileRes = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media: { speedProfile: savedSpeedProfile } }),
+  });
+  check('Dashboard media speed profile can be restored', restoreProfileRes.status === 200 && settings.media.speedProfile === savedSpeedProfile);
+  const previousYtSearch = ytSearchMod;
+  ytSearchMod = async () => ({ videos: [{ videoId: 'dashboard-test', title: 'Test video', author: { name: 'Test' }, url: 'https://youtube.com/watch?v=dashboard-test' }] });
+  try {
+    const mediaRes = await fetch(`http://127.0.0.1:${port}/api/media/search?q=dashboard-profile-test&kind=video`);
+    const mediaData = await mediaRes.json();
+    check('Dashboard media search reports active speed profile', mediaRes.status === 200 && mediaData.speedProfile === savedSpeedProfile);
+  } finally {
+    ytSearchMod = previousYtSearch;
+    mediaSearchCache.delete('dashboard-profile-test');
+  }
   const authRes = await fetch(`http://127.0.0.1:${port}/api/auth/login`, { method: 'POST' });
   check('Dashboard password API removed', authRes.status === 404);
   await new Promise((resolve) => testServer.close(resolve));
@@ -5701,6 +5894,17 @@ async function runSelfTest() {
   // Verify Baileys import loads cleanly
   await loadWaDeps();
   check('Baileys v7 ESM module loads', Boolean(baileys?.makeWASocket && baileys?.useMultiFileAuthState));
+  const deletedNoticeChat = '120363000000000000@g.us';
+  db.groups[deletedNoticeChat] = { deletionNotice: true };
+  const deletionNoticesSent = [];
+  const mockNoticeSock = { sendMessage: async (chatId, message) => deletionNoticesSent.push({ chatId, message }) };
+  const revokedUpdate = {
+    key: { remoteJid: deletedNoticeChat, participant: '923001234567@s.whatsapp.net', id: 'revoked-selftest' },
+    update: { messageStubType: baileys.WAMessageStubType.REVOKE, message: { conversation: 'secret original text' } },
+  };
+  await handleMessageUpdates(mockNoticeSock, [revokedUpdate, revokedUpdate]);
+  check('Group deletion event emits a notice without archived text', deletionNoticesSent.length === 1 && deletionNoticesSent[0].message.text.includes('content is not saved') && !JSON.stringify(deletionNoticesSent).includes('secret original text'));
+  delete db.groups[deletedNoticeChat];
 
   // Verify category breakdown
   console.log(`\n${C.cyan}Category Breakdown:${C.reset}`);
