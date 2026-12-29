@@ -1,7 +1,7 @@
 {
-  "name": "niazi-whatsapp-bot-v15-ultra-max",
-  "version": "15.0.0",
-  "description": "NIAZI WHATSAPP BOT V15 — ULTRA MAX AI EDITION (Single-File Baileys Bot + Control Dashboard)",
+  "name": "niazi-whatsapp-bot-v20-ultra-max",
+  "version": "20.0.0",
+  "description": "NIAZI WHATSAPP BOT V20 — ULTRA MAX REBORN (Single-File Baileys Bot + Control Dashboard)",
   "main": "bot.js",
   "type": "module",
   "scripts": {

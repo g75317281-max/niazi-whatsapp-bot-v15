@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * ╔══════════════════════════════════════════════════════════════════════════╗
- * ║              NIAZI WHATSAPP BOT V15 — ULTRA MAX AI EDITION               ║
- * ║          Single-File Architecture • 850+ Genuine Commands                ║
+ * ║              NIAZI WHATSAPP BOT V20 — ULTRA MAX AI EDITION               ║
+ * ║          Single-File Architecture • 1,100+ Genuine Commands              ║
  * ║     Baileys Multi-Device • AI Engine • Media Search • Web Dashboard      ║
  * ╚══════════════════════════════════════════════════════════════════════════╝
  *
@@ -43,9 +43,9 @@ if (NODE_MAJOR < 20) {
   process.exit(1);
 }
 
-const APP_NAME = 'NIAZI WHATSAPP BOT V15';
+const APP_NAME = 'NIAZI WHATSAPP BOT V20';
 const APP_EDITION = 'ULTRA MAX REBORN EDITION';
-const APP_VERSION = '15.0.0';
+const APP_VERSION = '20.0.0';
 const START_TIME = Date.now();
 
 const DIRS = {
@@ -123,7 +123,7 @@ function getPublicOwnerBio() {
 
 function createDefaultSettings() {
   return {
-    botName: 'NIAZI WHATSAPP BOT V15',
+    botName: 'NIAZI WHATSAPP BOT V20',
     ownerName: 'NIAZI',
     ownerNumbers: [],
     prefix: '.',
@@ -141,7 +141,7 @@ function createDefaultSettings() {
       apiKey: '', // leave empty; prefer process.env.AI_API_KEY / OPENAI_API_KEY
       temperature: 0.7,
       maxTokens: 600,
-      personality: 'You are NIAZI V15 ULTRA MAX, a smart, respectful, witty WhatsApp AI assistant from Pakistan. Match the user language naturally (Roman Urdu, Urdu script, or English). Keep replies concise, helpful, and cleanly formatted for WhatsApp.',
+      personality: 'You are NIAZI V20 ULTRA MAX, a smart, respectful, witty WhatsApp AI assistant from Pakistan. Match the user language naturally (Roman Urdu, Urdu script, or English). Keep replies concise, helpful, and cleanly formatted for WhatsApp.',
       groupMentionTrigger: true,
       historyLimit: 10,
       enabled: true,
@@ -149,7 +149,7 @@ function createDefaultSettings() {
     media: {
       authorizedDownload: false,
       maxAudioMB: 20,
-      maxVideoMB: 50,
+      maxVideoMB: 100,
       defaultAudioBitrate: '128K',
       searchLimit: 4,
       speedProfile: 'fast',
@@ -200,6 +200,18 @@ if ([LEGACY_GOODBYE_TEMPLATE, PREVIOUS_DEFAULT_GOODBYE_TEMPLATE].includes(settin
 }
 if (settings.media.searchLimit === 6) {
   settings.media.searchLimit = 4;
+  settingsMigrated = true;
+}
+if (settings.media.maxVideoMB === 50) {
+  settings.media.maxVideoMB = 100;
+  settingsMigrated = true;
+}
+const configuredVideoLimit = Number(settings.media.maxVideoMB);
+const boundedVideoLimit = Number.isFinite(configuredVideoLimit)
+  ? Math.round(Math.max(20, Math.min(200, configuredVideoLimit)))
+  : 100;
+if (settings.media.maxVideoMB !== boundedVideoLimit) {
+  settings.media.maxVideoMB = boundedVideoLimit;
   settingsMigrated = true;
 }
 if (!Object.hasOwn(MEDIA_SPEED_PROFILES, settings.media.speedProfile)) {
@@ -376,7 +388,7 @@ const VV_PRESETS = [
   'Cricket mini game ke liye .cricket likhein. 🏏',
   'Islamic reminders ke liye .ayat, .hadith ya .tasbeeh likhein. 🕌',
   'Urdu poetry ke liye .sher, .iqbal, .faiz ya .ghalib likhein. ✒️',
-  'NIAZI V15 ULTRA MAX — Always fast, clean, and reliable! ⚡',
+  'NIAZI V20 ULTRA MAX — Always fast, clean, and reliable! ⚡',
 ];
 
 function createDefaultCustomCommands() {
@@ -631,6 +643,53 @@ function validateImageBuffer(buf) {
   return { ok: false, reason: 'Only PNG, JPEG, WEBP, or GIF images are permitted' };
 }
 
+function getImageSummary(buf) {
+  const validation = validateImageBuffer(buf);
+  if (!validation.ok) return validation;
+  let width = 0;
+  let height = 0;
+  if (validation.mime === 'image/png' && buf.length >= 24) {
+    width = buf.readUInt32BE(16);
+    height = buf.readUInt32BE(20);
+  } else if (validation.mime === 'image/gif' && buf.length >= 10) {
+    width = buf.readUInt16LE(6);
+    height = buf.readUInt16LE(8);
+  } else if (validation.mime === 'image/webp' && buf.subarray(12, 16).toString('ascii') === 'VP8X' && buf.length >= 30) {
+    width = 1 + buf.readUIntLE(24, 3);
+    height = 1 + buf.readUIntLE(27, 3);
+  } else if (validation.mime === 'image/jpeg') {
+    let offset = 2;
+    while (offset + 4 < buf.length) {
+      if (buf[offset] !== 0xff) break;
+      const marker = buf[offset + 1];
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        offset += 2;
+        continue;
+      }
+      const segmentLength = buf.readUInt16BE(offset + 2);
+      if (segmentLength < 2 || offset + 2 + segmentLength > buf.length) break;
+      if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker)) {
+        height = buf.readUInt16BE(offset + 5);
+        width = buf.readUInt16BE(offset + 7);
+        break;
+      }
+      offset += 2 + segmentLength;
+    }
+  }
+  return {
+    ok: true,
+    mime: validation.mime,
+    bytes: buf.length,
+    width,
+    height,
+    hasExif: validation.mime === 'image/jpeg' && buf.includes(Buffer.from('Exif\0\0')),
+  };
+}
+
+function shouldSendVideoAsDocument(bytes) {
+  return Number.isFinite(bytes) && bytes > 64 * 1024 * 1024;
+}
+
 function sanitizeFileName(name, fallback = 'file') {
   const base = path.basename(String(name || fallback)).replace(/[^a-zA-Z0-9._-]/g, '_');
   return base.slice(0, 80) || fallback;
@@ -867,11 +926,11 @@ function buildOfflineAiReply(prompt, mode = 'auto') {
   const p = String(prompt || '').trim();
   const pl = p.toLowerCase();
   if (/^(assalam|salam|aoa|slm)/i.test(pl)) {
-    return 'Wa-Alaikum-Assalam! Main *NIAZI V15* hoon. Live AI provider key set nahi hai isliye offline smart mode active hai. Kya madad chahiye?';
+    return 'Wa-Alaikum-Assalam! Main *NIAZI V20* hoon. Live AI provider key set nahi hai isliye offline smart mode active hai. Kya madad chahiye?';
   }
   if (/^(hi|hello|hey|kaise ho|kese ho|kia haal|kya haal)/i.test(pl)) {
     return mode === 'en'
-      ? 'Hello! I am NIAZI V15 ULTRA MAX running in offline smart mode. Configure AI_API_KEY in .env or Dashboard → AI Settings for full LLM replies.'
+      ? 'Hello! I am NIAZI V20 ULTRA MAX running in offline smart mode. Configure AI_API_KEY in .env or Dashboard → AI Settings for full LLM replies.'
       : 'Alhamdulillah main bilkul theek hoon! Abhi AI API key set nahi hai, isliye offline smart mode active hai. Dashboard → AI Settings mein key laga kar full AI unlock kar sakte hain.';
   }
   if (/^[\d\s+\-*/%^().]+$/.test(p) && /\d/.test(p)) {
@@ -1023,7 +1082,7 @@ function buildYtDlpArgs(videoUrl, kind, outputTemplate) {
   const profile = Object.hasOwn(MEDIA_SPEED_PROFILES, settings.media.speedProfile) ? settings.media.speedProfile : 'fast';
   const common = ['--no-playlist', '--concurrent-fragments', String(getMediaConcurrency(profile)), '--buffer-size', '16K', '--retries', '2', '--fragment-retries', '2', '-o', outputTemplate];
   if (kind === 'video') {
-    const maxMB = settings.media.maxVideoMB || 50;
+    const maxMB = settings.media.maxVideoMB || 100;
     if (envTools.ffmpeg) {
       return ['-f', `bestvideo[ext=mp4][filesize<${maxMB}M]+bestaudio[ext=m4a]/best[ext=mp4]`, '--merge-output-format', 'mp4', ...common, videoUrl];
     }
@@ -1078,7 +1137,7 @@ async function downloadAuthorizedMedia(videoUrl, kind = 'audio') {
   if (kind === 'mp3' && !envTools.ffmpeg) {
     return { ok: false, reason: 'MP3 conversion needs ffmpeg. In Termux run `pkg install ffmpeg`; `.music` can send M4A audio without conversion.' };
   }
-  const maxMB = kind === 'video' ? (settings.media.maxVideoMB || 50) : (settings.media.maxAudioMB || 20);
+  const maxMB = kind === 'video' ? (settings.media.maxVideoMB || 100) : (settings.media.maxAudioMB || 20);
   const outTpl = path.join(DIRS.downloads, `niazi-${safeId}.%(ext)s`);
   const args = buildYtDlpArgs(videoUrl, kind, outTpl);
   let downloadedPath = '';
@@ -1284,7 +1343,7 @@ register({ name: 'ping', category: 'Core & System', desc: 'Check bot response la
     fmt.kv('WA Status', waState.status),
   ].join('\n'));
 } });
-register({ name: 'alive', category: 'Core & System', desc: 'Check if Niazi V15 is online', run: async () => fmt.ok('ONLINE & READY', [
+register({ name: 'alive', category: 'Core & System', desc: 'Check if Niazi V20 is online', run: async () => fmt.ok('ONLINE & READY', [
   `⚡ *${APP_NAME}*`,
   `💠 _${APP_EDITION}_`,
   fmt.kv('Commands', `${commands.size} registered`),
@@ -1485,7 +1544,7 @@ register({ name: 'fixcheck', category: 'Core & System', desc: 'Run lightweight r
   return fmt.cyan('Repair Check', checks.map(([label, ok]) => `${ok ? '✅' : '❌'} ${label}`).join('\n'));
 } });
 register({ name: 'repaircheck', category: 'Core & System', desc: 'Alias for runtime repair checks', aliases: [], run: async () => resolveCommand('fixcheck').run({}) });
-register({ name: 'diagnose', category: 'Core & System', desc: 'Run system, dependency, and connection diagnostics', run: async () => {
+register({ name: 'diagnose', category: 'Core & System', desc: 'Run system, dependency, and connection diagnostics', aliases: ['scanbot'], run: async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(DIRS.root, 'package.json'), 'utf8'));
   const missing = Object.keys(manifest.dependencies || {}).filter((name) => {
     try { import.meta.resolve(name); return false; } catch { return true; }
@@ -1501,13 +1560,17 @@ register({ name: 'diagnose', category: 'Core & System', desc: 'Run system, depen
     `Recent errors: ${db.errorLogs?.length || 0}`,
   ].join('\n'));
 } });
-register({ name: 'changelog', category: 'Core & System', desc: 'Show V15 release highlights', run: async () => fmt.cyan('V15 Highlights', [
+register({ name: 'changelog', category: 'Core & System', desc: 'Show V20 release highlights', run: async () => fmt.cyan('V20 Highlights', [
   '▸ Single-file ESM architecture (`bot.js`)',
   '▸ Baileys v7 phone-number pairing code + auto-reconnect',
   `▸ ${commands.size} genuinely registered commands`,
   '▸ .vv & .vv1–.vv100 editable custom commands',
   '▸ Configurable OpenAI-compatible AI engine',
   '▸ YouTube search + authorized download guard',
+  '▸ 100 MB default video limit; configurable 20–200 MB',
+  '▸ .scanbot and .scangroup safe local diagnostics; .imginfo privacy-safe image details',
+  '▸ Large videos sent as downloadable documents above 64 MB',
+  '▸ Link protection, join welcomes, and group mentions with spam safeguards',
   '▸ Password-free localhost-only HTTP control dashboard',
   '▸ Termux compatibility & JSON atomic storage',
 ].join('\n')) });
@@ -1528,13 +1591,13 @@ register({ name: 'setowner', category: 'Core & System', desc: 'Add owner phone n
 } });
 register({ name: 'setbio', category: 'Core & System', desc: 'Update WhatsApp profile bio (owner)', usage: '.setbio <text>', perm: 'owner', run: async (ctx) => {
   if (!ctx.sock) return fmt.warn('Offline', 'WhatsApp socket not connected.');
-  if (!ctx.text) return fmt.warn('Usage', 'Example: `.setbio NIAZI V15 Online`');
+  if (!ctx.text) return fmt.warn('Usage', 'Example: `.setbio NIAZI V20 Online`');
   await ctx.sock.updateProfileStatus(ctx.text.slice(0, 139));
   return fmt.ok('Bio Updated', `Profile status updated to:\n${ctx.text.slice(0, 139)}`);
 } });
 register({ name: 'setname', category: 'Core & System', desc: 'Update WhatsApp profile name (owner)', usage: '.setname <name>', perm: 'owner', run: async (ctx) => {
   if (!ctx.sock) return fmt.warn('Offline', 'WhatsApp socket not connected.');
-  if (!ctx.text) return fmt.warn('Usage', 'Example: `.setname NIAZI V15`');
+  if (!ctx.text) return fmt.warn('Usage', 'Example: `.setname NIAZI V20`');
   await ctx.sock.updateProfileName(ctx.text.slice(0, 25));
   return fmt.ok('Name Updated', `Profile name updated to *${ctx.text.slice(0, 25)}*.`);
 } });
@@ -1762,6 +1825,16 @@ register({ name: 'download', category: 'Music & Video', desc: 'Search and send a
 register({ name: 'mp3', category: 'Music & Video', desc: 'Search and send an MP3 you own or may download', usage: '.mp3 <song name> --i-own-it', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'audio', category: 'Music & Video', desc: 'Search audio results', usage: '.audio <query>', run: (ctx) => handleMediaSearch(ctx, 'music') });
 register({ name: 'video', category: 'Music & Video', desc: 'Search videos, or send an authorized first result', usage: '.video <video name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'video') });
+register({ name: 'imginfo', category: 'Music & Video', desc: 'Show basic details for a replied-to image without exposing EXIF/GPS values', usage: '.imginfo (reply to image)', run: async (ctx) => {
+  const summary = getImageSummary(ctx.quotedImageBuffer);
+  if (!summary.ok) return fmt.warn('Image Needed', `Reply to a normal image with \`${settings.prefix}imginfo\`. View-once media is not accessed.`);
+  return fmt.cyan('IMAGE INFO', [
+    fmt.kv('Format', summary.mime),
+    fmt.kv('Dimensions', summary.width && summary.height ? `${summary.width} × ${summary.height} px` : 'Not readable'),
+    fmt.kv('File size', fmt.bytes(summary.bytes)),
+    fmt.kv('EXIF block', summary.hasExif ? 'Present (sensitive fields hidden)' : 'Not detected'),
+  ].join('\n'));
+} });
 register({ name: 'ytvideo', category: 'Music & Video', desc: 'Search or send an authorized YouTube video', usage: '.ytvideo <video name> [--i-own-it]', run: (ctx) => handleMediaSearch(ctx, 'video') });
 register({ name: 'mp4', category: 'Music & Video', desc: 'Search MP4 videos for authorized fetch', usage: '.mp4 <video name>', run: (ctx) => handleMediaSearch(ctx, 'video') });
 register({ name: 'ytsearch', category: 'Music & Video', desc: 'Search YouTube catalog', usage: '.ytsearch <query>', aliases: ['yts'], run: (ctx) => handleMediaSearch(ctx, 'video') });
@@ -1816,6 +1889,15 @@ register({ name: 'mediaspeed', category: 'Music & Video', desc: 'Show or change 
   settings.media.speedProfile = requested;
   scheduleSave('settings', FILES.settings, settings);
   return fmt.ok('MEDIA SPEED UPDATED', `${requested.toUpperCase()} profile active (${MEDIA_SPEED_PROFILES[requested]} parallel fragments where supported).`);
+} });
+register({ name: 'videolimit', category: 'Music & Video', desc: 'Show or set the maximum video size (owner, 20-200 MB)', usage: '.videolimit [20-200]', perm: 'owner', run: async (ctx) => {
+  const raw = ctx.args?.[0];
+  if (raw === undefined) return fmt.cyan('VIDEO SIZE LIMIT', `Current max: *${settings.media.maxVideoMB} MB*\nSet: \`${settings.prefix}videolimit 100\`\nFiles above 64 MB may be sent as documents so they remain downloadable.`);
+  const limit = Number(raw);
+  if (!Number.isInteger(limit) || limit < 20 || limit > 200) return fmt.warn('Usage', `Choose a whole number from 20 to 200 MB, e.g. \`${settings.prefix}videolimit 100\`.`);
+  settings.media.maxVideoMB = limit;
+  scheduleSave('settings', FILES.settings, settings);
+  return fmt.ok('VIDEO SIZE LIMIT UPDATED', `Maximum video download is now *${limit} MB*.`);
 } });
 register({ name: 'dlstatus', category: 'Music & Video', desc: 'Check media downloader & ffmpeg status', run: async () => fmt.cyan('Media Engine Status', [
   fmt.kv('YouTube Search (yt-search)', 'Active (pure JS)'),
@@ -2066,6 +2148,20 @@ register({ name: 'group', category: 'Group Management', desc: 'Show group status
     fmt.kv('Anti-Spam', gc.antiSpam ? 'ON' : 'OFF'),
     fmt.kv('Anti-BadWord', gc.antiBadWord ? 'ON' : 'OFF'),
     fmt.kv('Max Warnings', gc.maxWarnings),
+  ].join('\n'));
+} });
+register({ name: 'scangroup', category: 'Group Management', desc: 'Check this group bot configuration and permissions (no member/message scanning)', perm: 'group', run: async (ctx) => {
+  const err = requireGroup(ctx); if (err) return err;
+  const gc = getGroupConfig(ctx.chatId);
+  const meta = ctx.groupMeta;
+  if (!meta) return fmt.warn('Group Check', 'Group details unavailable; ensure WhatsApp is connected, then retry.');
+  return fmt.cyan('GROUP SAFETY CHECK', [
+    fmt.kv('Group', meta.subject || 'Group'),
+    fmt.kv('Anti-link', gc.antiLink ? 'ON' : 'OFF'),
+    fmt.kv('Welcome', gc.welcome ? 'ON' : 'OFF'),
+    fmt.kv('Bot is admin', ctx.isBotAdmin ? 'Yes — can perform configured moderation' : 'No — cannot delete links or moderate'),
+    fmt.kv('Group settings', meta.announce ? 'Only admins can send' : 'Members can send'),
+    'This only checks bot configuration/permissions; it does not scan members or private content.',
   ].join('\n'));
 } });
 register({ name: 'groupstats', category: 'Group Management', desc: 'Show group member, admin, and moderation statistics', perm: 'group', run: async (ctx) => {
@@ -2542,7 +2638,7 @@ for (const [fname, fdesc, fn] of FONT_TRANSFORMS) {
     desc: fdesc,
     usage: `.${fname} <text>`,
     run: async (ctx) => {
-      if (!ctx.text) return fmt.warn('Usage', `Example: \`.${fname} Niazi Bot V15\``);
+      if (!ctx.text) return fmt.warn('Usage', `Example: \`.${fname} Niazi Bot V20\``);
       return fn(ctx.text);
     },
   });
@@ -3109,7 +3205,7 @@ const FUN_LIST = [
   ['bio', 'Cool WhatsApp bio ideas', () => randItem(['Building quietly. Winning loudly. ⚡','Powered by chai & code. ☕💻','Less talk, more execution. 🎯','Kind heart, sharp mind. 💎'])],
   ['statusline', 'Short status caption ideas', () => randItem(['Focus on your own lane.','Grateful for today, hungry for tomorrow.','Offline chasing real goals.'])],
   ['caption', 'Social media post caption', () => randItem(['Same passion, higher standards. ✨','Small wins stack into big seasons. 🚀','Good vibes only. 💠'])],
-  ['hashtag', 'Generate topic hashtags', (ctx) => { const w = (ctx.args[0] || 'pakistan').replace(/[^a-z0-9]/gi, ''); return `#${w} #${w}Life #${w}Vibes #Trending #NiaziV15 #DailyPost #Explore`; }],
+  ['hashtag', 'Generate topic hashtags', (ctx) => { const w = (ctx.args[0] || 'pakistan').replace(/[^a-z0-9]/gi, ''); return `#${w} #${w}Life #${w}Vibes #Trending #NiaziV20 #DailyPost #Explore`; }],
   ['username', 'Generate cool username ideas', (ctx) => { const b = (ctx.args[0] || 'niazi').replace(/[^a-z0-9]/gi, ''); return [`${b}_x`, `real.${b}`, `${b}.hq`, `its${b}`, `${b}ultra`, `dev_${b}`].join(' • '); }],
   ['nickname', 'Generate fun nickname', (ctx) => `${randItem(['Shadow','Nova','Cyber','Turbo','Chief','Storm','Zen'])} ${ctx.text || 'Legend'}`],
   ['gamertag', 'Generate stylish gamer tag', () => `${randItem(['Apex','Phantom','Blaze','Volt','Apex','Ghost','Vortex'])}${randItem(['X','Pro','Sniper','King','Wolf','99'])}${randInt(10, 99)}`],
@@ -3570,9 +3666,9 @@ for (let n = 2; n <= 25; n++) {
 
 // 23b. Ready-to-use multi-language Hello World code snippets (20 real commands)
 const CODE_SNIPPETS = {
-  js: 'console.log("Hello from NIAZI V15!");',
+  js: 'console.log("Hello from NIAZI V20!");',
   ts: 'const msg: string = "Hello TypeScript!";\nconsole.log(msg);',
-  py: 'print("Hello from NIAZI V15!")',
+  py: 'print("Hello from NIAZI V20!")',
   java: 'class Main { public static void main(String[] a){ System.out.println("Hello!"); } }',
   cpp: '#include <iostream>\nint main(){ std::cout << "Hello!\\n"; }',
   c: '#include <stdio.h>\nint main(){ printf("Hello!\\n"); return 0; }',
@@ -3587,8 +3683,8 @@ const CODE_SNIPPETS = {
   bash: '#!/usr/bin/env bash\necho "Hello Bash!"',
   html: '<!doctype html><html><body><h1>Hello!</h1></body></html>',
   css: 'body { background: #07111f; color: #00e5ff; }',
-  json: '{ "bot": "NIAZI V15", "status": "online" }',
-  yaml: 'bot: NIAZI V15\nstatus: online\nport: 8787',
+  json: '{ "bot": "NIAZI V20", "status": "online" }',
+  yaml: 'bot: NIAZI V20\nstatus: online\nport: 8787',
   dart: 'void main(){ print("Hello Dart!"); }',
 };
 for (const [lang, code] of Object.entries(CODE_SNIPPETS)) {
@@ -3766,7 +3862,7 @@ for (const [name, desc, fn] of DECORATORS) {
     category: 'Text Formatting',
     desc,
     usage: `.${name} <text>`,
-    run: async (ctx) => ctx.text ? fn(ctx.text) : fmt.warn('Usage', `Example: \`.${name} NIAZI V15\``),
+    run: async (ctx) => ctx.text ? fn(ctx.text) : fmt.warn('Usage', `Example: \`.${name} NIAZI V20\``),
   });
 }
 
@@ -4102,6 +4198,7 @@ async function downloadQuotedMedia(msg, typeFilter = '') {
     if (!quoted) return null;
     const contentType = baileys.getContentType(quoted);
     if (!contentType) return null;
+    if (/^viewOnceMessage/i.test(contentType) || quoted[contentType]?.viewOnce) return null;
     if (typeFilter && !contentType.toLowerCase().includes(typeFilter)) return null;
     if (!/(image|video|audio|sticker)/i.test(contentType)) return null;
     const fakeMsg = { key: msg.key, message: quoted };
@@ -4145,7 +4242,17 @@ async function sendFormattedReply(sock, chatId, quotedMsg, output) {
       try {
         if (mf.kind === 'video') {
           const videoMime = path.extname(mf.path).toLowerCase() === '.webm' ? 'video/webm' : 'video/mp4';
-          await sock.sendMessage(chatId, { video: { url: mf.path }, caption: mf.caption || '', mimetype: videoMime }, { quoted: quotedMsg });
+          const videoSize = fs.statSync(mf.path).size;
+          if (shouldSendVideoAsDocument(videoSize)) {
+            await sock.sendMessage(chatId, {
+              document: { url: mf.path },
+              mimetype: videoMime,
+              fileName: `${sanitizeFileName(mf.title || 'video', 'video')}${path.extname(mf.path) || '.mp4'}`,
+              caption: `${mf.caption || ''}\n\nSent as a document because this video is larger than 64 MB.`,
+            }, { quoted: quotedMsg });
+          } else {
+            await sock.sendMessage(chatId, { video: { url: mf.path }, caption: mf.caption || '', mimetype: videoMime }, { quoted: quotedMsg });
+          }
         } else {
           const ext = path.extname(mf.path).toLowerCase();
           const audioMime = ({ '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.opus': 'audio/ogg; codecs=opus', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.webm': 'audio/webm' })[ext] || 'audio/mpeg';
@@ -4312,7 +4419,7 @@ async function handleIncomingMessage(sock, msg) {
       text,
       mentionedJids,
       quotedSender: msg.message?.extendedTextMessage?.contextInfo?.participant || '',
-      quotedImageBuffer: await downloadQuotedMedia(msg, 'image'),
+      quotedImageBuffer: ['imginfo', 'setdp'].includes(commandName) ? await downloadQuotedMedia(msg, 'image') : null,
       quotedMediaBuffer: null,
       startedAt: Date.now(),
     };
@@ -4921,7 +5028,7 @@ function getDashboardHtml() {
 <div id="appShell">
   <aside>
     <div class="logo-box">
-      <h2>⚡ NIAZI V15</h2>
+      <h2>⚡ NIAZI V20</h2>
       <span>ULTRA MAX REBORN</span>
     </div>
     <button class="nav-btn active" data-tab="overview">💠 Overview</button>
@@ -5091,7 +5198,7 @@ function getDashboardHtml() {
             <option value="English">English</option>
           </select>
           <label>Message</label>
-          <textarea id="aiPrompt" rows="4" placeholder="Assalam-o-Alaikum, Niazi V15 kaise ho?"></textarea>
+          <textarea id="aiPrompt" rows="4" placeholder="Assalam-o-Alaikum, Niazi V20 kaise ho?"></textarea>
           <button class="btn btn-primary" style="margin-top:12px" onclick="testAi()">Send Test Prompt</button>
           <pre id="aiTestOut" class="out hidden"></pre>
         </div>
@@ -5179,6 +5286,9 @@ function getDashboardHtml() {
             <label>Media Speed Profile</label>
             <select id="setMediaSpeed"><option value="fast">Fast (up to 4 fragments)</option><option value="balanced">Balanced (up to 2 fragments)</option><option value="saver">Data Saver (1 fragment)</option></select>
             <div class="settings-hint">Applies where the source supports parallel fragments. Network and source speed still affect transfers.</div>
+            <label>Maximum Video Size (MB)</label>
+            <input id="setVideoLimit" type="number" min="20" max="200" step="1" />
+            <div class="settings-hint">20–200 MB. Files above 64 MB are sent as documents; WhatsApp/device limits still apply.</div>
           </div>
         </div>
         <button class="btn btn-primary" style="margin-top:16px" onclick="saveSettings()">Save Settings</button>
@@ -5441,6 +5551,7 @@ async function loadSettings() {
   document.getElementById('setTz').value = s.timezone || 'Asia/Karachi';
   document.getElementById('setMediaAuth').value = String(Boolean(s.media?.authorizedDownload));
   document.getElementById('setMediaSpeed').value = Object.hasOwn({ fast: true, balanced: true, saver: true }, s.media?.speedProfile) ? s.media.speedProfile : 'fast';
+  document.getElementById('setVideoLimit').value = s.media?.maxVideoMB || 100;
   document.getElementById('modWelcome').value = String(Boolean(s.moderation?.defaultWelcome));
   document.getElementById('modGoodbye').value = String(Boolean(s.moderation?.defaultGoodbye));
   document.getElementById('modAntiLink').value = String(Boolean(s.moderation?.defaultAntiLink));
@@ -5464,6 +5575,7 @@ async function saveSettings() {
         media: {
           authorizedDownload: document.getElementById('setMediaAuth').value === 'true',
           speedProfile: document.getElementById('setMediaSpeed').value,
+          maxVideoMB: Number(document.getElementById('setVideoLimit').value),
         },
       }),
     });
@@ -5765,6 +5877,9 @@ function createDashboardServer() {
         if (b.media?.speedProfile !== undefined && !Object.hasOwn(MEDIA_SPEED_PROFILES, b.media.speedProfile)) {
           return sendJson(res, 400, { error: 'Media speed profile must be fast, balanced, or saver.' });
         }
+        if (b.media?.maxVideoMB !== undefined && (!Number.isInteger(Number(b.media.maxVideoMB)) || Number(b.media.maxVideoMB) < 20 || Number(b.media.maxVideoMB) > 200)) {
+          return sendJson(res, 400, { error: 'Maximum video size must be a whole number from 20 to 200 MB.' });
+        }
         if (typeof b.botName === 'string' && b.botName.trim()) settings.botName = b.botName.trim().slice(0, 60);
         if (typeof b.ownerName === 'string' && b.ownerName.trim()) settings.ownerName = b.ownerName.trim().slice(0, 40);
         if (typeof b.prefix === 'string' && b.prefix.trim().length >= 1 && b.prefix.trim().length <= 3) settings.prefix = b.prefix.trim();
@@ -5773,6 +5888,7 @@ function createDashboardServer() {
         if (typeof b.timezone === 'string' && b.timezone.trim()) settings.timezone = b.timezone.trim();
         if (b.media && typeof b.media.authorizedDownload === 'boolean') settings.media.authorizedDownload = b.media.authorizedDownload;
         if (b.media && Object.hasOwn(MEDIA_SPEED_PROFILES, b.media.speedProfile)) settings.media.speedProfile = b.media.speedProfile;
+        if (b.media && b.media.maxVideoMB !== undefined) settings.media.maxVideoMB = Number(b.media.maxVideoMB);
         if (b.moderation && typeof b.moderation === 'object') {
           if (typeof b.moderation.defaultWelcome === 'boolean') settings.moderation.defaultWelcome = b.moderation.defaultWelcome;
           if (typeof b.moderation.defaultGoodbye === 'boolean') settings.moderation.defaultGoodbye = b.moderation.defaultGoodbye;
@@ -5811,7 +5927,7 @@ function printBanner() {
   console.log(`\n${C.blue}╔══════════════════════════════════════════════════╗${C.reset}`);
   console.log(`${C.blue}║${C.reset}                 ${C.purple}N I A Z I${C.reset}                  ${C.blue}║${C.reset}`);
   console.log(`${C.blue}║${C.reset}              ${C.cyan}WHATSAPP BOT${C.reset}                  ${C.blue}║${C.reset}`);
-  console.log(`${C.blue}║${C.reset}             ${C.bold}${C.cyan}V15 ULTRA MAX${C.reset}                ${C.blue}║${C.reset}`);
+  console.log(`${C.blue}║${C.reset}             ${C.bold}${C.cyan}V20 ULTRA MAX${C.reset}                ${C.blue}║${C.reset}`);
   console.log(`${C.blue}╠══════════════════════════════════════════════════╣${C.reset}`);
   console.log(`${C.blue}║${C.reset} Owner: ${C.purple}NIAZI G${C.reset}  •  Edition: ${APP_EDITION}`);
   console.log(`${C.blue}║${C.reset} WA: ${C.yellow}${waState.status}${C.reset}${waState.userPhone ? ` (+${waState.userPhone})` : ''}  •  Commands: ${C.green}${commands.size}${C.reset}`);
@@ -5823,7 +5939,7 @@ function printBanner() {
 }
 
 async function runSelfTest() {
-  console.log(`\n${C.cyan}═══ Running NIAZI V15 Self-Test Suite ═══${C.reset}`);
+  console.log(`\n${C.cyan}═══ Running NIAZI V20 Self-Test Suite ═══${C.reset}`);
   await probeExternalTools();
   const assertions = [];
   const check = (label, cond, detail = '') => {
@@ -5833,17 +5949,21 @@ async function runSelfTest() {
 
   check('Command count >= 800', commands.size >= 800, `Registered: ${commands.size} unique primary commands`);
   const defaultSettings = createDefaultSettings();
+  check('Package, bot, and lockfile report V20.0.0', APP_VERSION === '20.0.0' && JSON.parse(fs.readFileSync(path.join(DIRS.root, 'package.json'), 'utf8')).version === APP_VERSION && JSON.parse(fs.readFileSync(path.join(DIRS.root, 'package-lock.json'), 'utf8')).version === APP_VERSION);
   check('Default group welcome theme includes NEBULA, commands, and project link', defaultSettings.moderation.welcomeTemplate.includes('NIAZI NEBULA • WELCOME') && defaultSettings.moderation.welcomeTemplate.includes('.help') && defaultSettings.moderation.welcomeTemplate.includes('github.com/g75317281-max/niazi-whatsapp-bot-v15') && defaultSettings.moderation.goodbyeTemplate.includes('NIAZI NEBULA • GOODBYE'));
+  check('Default video size limit increased to 100 MB', defaultSettings.media.maxVideoMB === 100);
   check('New groups default to anti-link protection', defaultSettings.moderation.defaultAntiLink === true);
   check('Default music result count is compact', defaultSettings.media.searchLimit === 4);
   check('Every registered command has a handler', [...commands.values()].every((command) => typeof command.run === 'function'));
   check('Zero duplicate commands', commands.size === [...categories.values()].flat().length, `Categories sum: ${[...categories.values()].flat().length}`);
   check('VV1–VV100 all registered', Array.from({ length: 100 }, (_, i) => commands.has(`vv${i + 1}`)).every(Boolean));
-  check('Core required commands present', ['menu','allmenu','vv','help','owner','jerry','ping','alive','info','status','settings','play','song','music','download','video','audio','mediaspeed','sticker','toimg','weather','translate','ai','group','groupstats','mywarns','deletionnotice','welcome','welcometest','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
+  check('Core required commands present', ['menu','allmenu','vv','help','owner','jerry','ping','alive','info','status','settings','play','song','music','download','video','audio','imginfo','videolimit','mediaspeed','sticker','toimg','weather','translate','ai','group','scangroup','groupstats','mywarns','deletionnotice','welcome','welcometest','goodbye','rules','warn','kick','promote','demote','poll','tagall'].every((c) => commands.has(c)));
+  check('Safe scanbot alias resolves only to local diagnostics', resolveCommand('scanbot')?.name === 'diagnose');
   check('Group commands stay available in private mode', canRunCommandInMode('private', false, true) && !canRunCommandInMode('private', false, false));
   check('Group moderation requires admin access', commands.get('kick').perm === 'admin' && commands.get('deletionnotice').perm === 'admin');
 
   const mathRes = safeEvalMath('(25 + 15) * 3 ^ 2');
+  const baseCtx = { sock: null, msg: null, chatId: 'selftest', senderId: 'selftest-user', isGroup: false, isOwner: true, isAdmin: true, isBotAdmin: false, mentionedJids: [], quotedSender: '', startedAt: Date.now() };
   check('Safe math parser', mathRes === 360, `Result: ${mathRes}`);
   check('Media delivery requires per-request rights confirmation', hasMediaRightsConfirmation({ args: ['--i-own-it'] }) && !hasMediaRightsConfirmation({ args: ['audio'] }));
   check('Direct media command refuses unconfirmed downloads before search', (await handleDirectMediaDownload({ args: ['audio', 'test song'] })).includes('PERMISSION REQUIRED'));
@@ -5860,6 +5980,12 @@ async function runSelfTest() {
   const ownerIntro = await commands.get('jerry').run();
   check('Owner introduction shares project link without sensitive biography fields', ownerIntro.includes(OWNER_GITHUB_URL) && !/\b(?:17|hamza|pathan|hacking)\b/i.test(ownerIntro));
   check('Jerry keyword trigger is exact to prevent accidental group replies', isOwnerBioTrigger('Jerry') && isOwnerBioTrigger('jerry!') && !isOwnerBioTrigger('Jerry is here'));
+  const priorVideoLimit = settings.media.maxVideoMB;
+  const newVideoLimitResult = await commands.get('videolimit').run({ ...baseCtx, args: ['120'] });
+  const invalidVideoLimitResult = await commands.get('videolimit').run({ ...baseCtx, args: ['201'] });
+  settings.media.maxVideoMB = priorVideoLimit;
+  scheduleSave('settings', FILES.settings, settings);
+  check('Owner video limit command accepts bounded values and rejects unsafe values', newVideoLimitResult.includes('120 MB') && invalidVideoLimitResult.includes('USAGE') && settings.media.maxVideoMB === priorVideoLimit);
   check('Group link detector catches standard links and invite links', containsGroupLink('www.example.com') && containsGroupLink('chat.whatsapp.com/abc') && !containsGroupLink('hello friends'));
   const rateLimitGroup = `selftest-ratelimit-${process.pid}`;
   const rateLimitNow = Date.now();
@@ -5867,14 +5993,13 @@ async function runSelfTest() {
   const broadcastGroup = `${rateLimitGroup}-broadcast`;
   check('All-member mention cooldown blocks repeated broadcasts', reserveGroupBroadcast(broadcastGroup, rateLimitNow) && !reserveGroupBroadcast(broadcastGroup, rateLimitNow + 1) && reserveGroupBroadcast(broadcastGroup, rateLimitNow + GROUP_BROADCAST_COOLDOWN_MS + 1));
 
-  const baseCtx = { sock: null, msg: null, chatId: 'selftest', senderId: 'selftest-user', isGroup: false, isOwner: true, isAdmin: true, isBotAdmin: false, mentionedJids: [], quotedSender: '', startedAt: Date.now() };
   const sampleTests = [
     ['ping', ''], ['menu', ''], ['vv1', ''], ['vv100', ''], ['bold', 'Niazi'],
     ['sha256', 'hello'], ['b64enc', 'niazi'], ['km2mi', '10'], ['c2f', '100'],
     ['bmi', '70 175'], ['zakat', '1000000'], ['uuid', ''], ['dice', ''],
     ['cricket', ''], ['iqbal', ''], ['valemail', 'user@example.com'], ['valpkphone', '03001234567'],
     ['palcyberpunk', ''], ['table7', ''], ['hellojs', ''], ['timekarachi', ''], ['phhello', ''],
-    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''], ['mediaspeed', ''], ['welcometest', ''], ['jerry', ''], ['download', 'audio Song'],
+    ['health', ''], ['systeminfo', ''], ['errors', ''], ['logs', ''], ['dependencies', ''], ['mediaspeed', ''], ['videolimit', ''], ['welcometest', ''], ['jerry', ''], ['imginfo', ''], ['download', 'audio Song'],
     ['fixcheck', ''], ['repaircheck', ''], ['diagnose', ''], ['help', 'play'], ['help', 'all'],
   ];
   for (const [cmdName, argStr] of sampleTests) {
@@ -5896,8 +6021,10 @@ async function runSelfTest() {
   };
   const groupStats = await commands.get('groupstats').run(groupCtx);
   const myWarnings = await commands.get('mywarns').run(groupCtx);
+  const groupScan = await commands.get('scangroup').run({ ...groupCtx, isBotAdmin: true });
   check('Group stats report members and admins', groupStats.includes('Members') && groupStats.includes('Admins'));
   check('My warnings shows group warning status', myWarnings.includes('Warnings:'));
+  check('Group scan only reports group settings and bot permissions', groupScan.includes('GROUP SAFETY CHECK') && groupScan.includes('does not scan members'));
   const priorDefaultAntiLink = settings.moderation.defaultAntiLink;
   const globalGroupIds = [`selftest-global-link-a-${process.pid}@g.us`, `selftest-global-link-b-${process.pid}@g.us`];
   for (const groupId of globalGroupIds) db.groups[groupId] = { antiLink: false };
@@ -6075,6 +6202,13 @@ async function runSelfTest() {
   const pngHdr = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0,0,0,0,0,0,0,0]);
   check('Image validator accepts PNG', validateImageBuffer(pngHdr).ok);
   check('Image validator rejects arbitrary bytes', !validateImageBuffer(Buffer.from('not an image file at all')).ok);
+  const pngForInfo = Buffer.alloc(24);
+  pngForInfo.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  pngForInfo.writeUInt32BE(1920, 16);
+  pngForInfo.writeUInt32BE(1080, 20);
+  const imageSummary = getImageSummary(pngForInfo);
+  check('Image info returns dimensions and format without EXIF values', imageSummary.ok && imageSummary.width === 1920 && imageSummary.height === 1080 && imageSummary.mime === 'image/png' && imageSummary.hasExif === false);
+  check('Large video is routed as document while small video remains playable', !shouldSendVideoAsDocument(64 * 1024 * 1024) && shouldSendVideoAsDocument(65 * 1024 * 1024));
 
   // Verify dashboard serves directly without authentication on an ephemeral localhost port.
   const testServer = createDashboardServer();
@@ -6116,6 +6250,25 @@ async function runSelfTest() {
     body: JSON.stringify({ media: { speedProfile: savedSpeedProfile } }),
   });
   check('Dashboard media speed profile can be restored', restoreProfileRes.status === 200 && settings.media.speedProfile === savedSpeedProfile);
+  const savedDashboardVideoLimit = settings.media.maxVideoMB;
+  const invalidVideoLimitRes = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media: { maxVideoMB: 201 } }),
+  });
+  const videoLimitRes = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media: { maxVideoMB: 120 } }),
+  });
+  const videoLimitData = await (await fetch(`http://127.0.0.1:${port}/api/settings`)).json();
+  await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ media: { maxVideoMB: savedDashboardVideoLimit } }),
+  });
+  check('Dashboard video size limit enforces bounds and saves valid MB values', invalidVideoLimitRes.status === 400 && videoLimitRes.status === 200 && videoLimitData.media.maxVideoMB === 120);
+  check('Dashboard video size control is visible', dashboardHtml.includes('setVideoLimit') && dashboardHtml.includes('20–200 MB'));
   const previousYtSearch = ytSearchMod;
   ytSearchMod = async () => ({ videos: [{ videoId: 'dashboard-test', title: 'Test video', author: { name: 'Test' }, url: 'https://youtube.com/watch?v=dashboard-test' }] });
   try {

@@ -1,4 +1,4 @@
-# NIAZI WHATSAPP BOT V15 — ULTRA MAX REBORN
+# NIAZI WHATSAPP BOT V20 — ULTRA MAX REBORN
 
 Single-file Node.js WhatsApp automation bot powered by **Baileys v7**, with phone-number pairing codes, session persistence, reconnect support, command catalog, AI configuration, group moderation, and a password-free dashboard bound to `127.0.0.1:8787`.
 
@@ -11,12 +11,14 @@ Single-file Node.js WhatsApp automation bot powered by **Baileys v7**, with phon
 - **Fast media flow:** `.music <query>` / `.video <query>` searches; repeated searches reuse a short-lived in-memory cache and WhatsApp shows a composing indicator while it works. Owner controls Fast / Balanced / Data Saver using `.mediaspeed <profile>` or dashboard Settings. Downloads request up to four concurrent fragments in Fast mode where supported. `.music <query> --i-own-it` or `.video <query> --i-own-it` sends the first result in one command only when authorized downloads are enabled and the content is yours or licensed. `.pick <number> ... --i-own-it` is optional if selecting another result. Speed still depends on the network and source.
 - **Group tools:** `.groupstats` shows group/admin counts and moderation status; `.mywarns` checks your warning count. All members can use help/search/ordinary commands even when private mode is enabled; moderation remains admin-only. Link deletion removes each detected non-admin link when the bot is a group admin, while warning replies are throttled to avoid spam. All-member mentions are admin-only, capped, and rate-limited. `.deletionnotice on` posts a visible deletion notice without saving or restoring deleted message contents.
 - **Fast audio sends:** `.music <song> --i-own-it` or `.download audio <song> --i-own-it` finds and sends your authorized audio in one command. Normal `.music <song>` remains search-only and shows source links. M4A is used for quick music delivery when available, avoiding slow MP3 conversion; use `.mp3` only when you need MP3 and have ffmpeg installed.
+- **Bigger video files:** V20 raises the default video cap to 100 MB (owner can set 20–200 MB with `.videolimit`). Files over 64 MB are sent as documents so they can be downloaded; WhatsApp/device/network limits still apply.
+- **Safe scans and image info:** `.scanbot` checks the bot itself; `.scangroup` checks current-group configuration and bot permissions only. Reply to a normal image with `.imginfo` for format/dimensions/file size; it hides EXIF/GPS values and never opens view-once media.
 - **NIAZI NEBULA welcome:** New joiners get a compact welcome with `.help`, `.rules`, and the project GitHub link. `.jerry` or an exact `Jerry` message shows a short public bot-owner intro and project link. Personal age, ethnicity, and private details are not broadcast.
 - **Diagnostics:** `.diagnose`, `.fixcheck`, `.repaircheck`, `.health`, `.errors`, `.logs`, `.dependencies`, and `.systeminfo`.
 - **Single-file JavaScript:** All bot code remains in `bot.js`; persistent settings/data are JSON.
 - **Termux:** Node.js 20+ and npm dependencies; optional `ffmpeg` and `yt-dlp` features require separate installation.
 
-## Android Termux Quick Start (Zero-Error)
+## Android Termux Quick Start
 
 ```bash
 pkg update && pkg upgrade -y
